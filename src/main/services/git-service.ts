@@ -23,11 +23,14 @@ import {
   GIT_BRANCH_CURRENT_ARGS,
   GIT_BRANCH_LIST_ARGS,
   GIT_DEFAULT_BRANCH_ARGS,
+  GIT_REMOTE_BRANCH_LIST_ARGS,
   GIT_STATUS_ARGS,
   gitCommandError,
   isValidGitBranchName,
   parseDefaultBranch,
   parseGitBranchList,
+  parseGitRemoteBranchList,
+  parseRemoteTrackingRef,
   parseGitStatusPorcelain,
   summarizeGitPullMessages,
 } from './git-cli.js';
@@ -69,6 +72,7 @@ export interface GitBranchList {
   current: string | null;
   defaultBranch: string | null;
   branches: string[];
+  remotes: string[];
 }
 
 class GitService {
@@ -465,30 +469,60 @@ class GitService {
   }
 
   async listBranches(cwd: string): Promise<GitBranchList> {
-    const empty: GitBranchList = { current: null, defaultBranch: null, branches: [] };
+    const empty: GitBranchList = { current: null, defaultBranch: null, branches: [], remotes: [] };
     const root = await this.findRoot(cwd) || cwd;
     if (!isGitRepository(root)) return empty;
     const gitBinary = resolveGitBinary();
     if (!gitBinary) return empty;
 
-    const [listed, currentResult, defResult] = await Promise.all([
+    const [listed, remoteListed, currentResult, defResult] = await Promise.all([
       runGit({ dir: root, args: GIT_BRANCH_LIST_ARGS, gitBinary }),
+      runGit({ dir: root, args: GIT_REMOTE_BRANCH_LIST_ARGS, gitBinary }),
       runGit({ dir: root, args: GIT_BRANCH_CURRENT_ARGS, gitBinary }),
       runGit({ dir: root, args: GIT_DEFAULT_BRANCH_ARGS, gitBinary }),
     ]);
 
     const branches = listed.code === 0 ? parseGitBranchList(listed.stdout) : [];
+    const remotes = remoteListed.code === 0 ? parseGitRemoteBranchList(remoteListed.stdout) : [];
     const current = currentResult.code === 0 ? (currentResult.stdout.trim() || null) : null;
     let defaultBranch = defResult.code === 0 ? parseDefaultBranch(defResult.stdout) : null;
     if (!defaultBranch) {
       if (branches.includes('main')) defaultBranch = 'main';
       else if (branches.includes('master')) defaultBranch = 'master';
     }
-    return { current, defaultBranch, branches };
+    return { current, defaultBranch, branches, remotes };
   }
 
   async checkoutBranch(cwd: string, name: string): Promise<{ success: boolean; error?: string }> {
-    return this.runBranchSwitch(cwd, ['switch', '--', name.trim()], 'checkout', name);
+    const trimmed = name.trim();
+    if (!isValidGitBranchName(trimmed)) {
+      return { success: false, error: 'Invalid branch name' };
+    }
+    const root = await this.findRoot(cwd) || cwd;
+    if (!isGitRepository(root)) return { success: false, error: 'Not a Git repository' };
+    const gitBinary = resolveGitBinary();
+    if (!gitBinary) return { success: false, error: 'Git is not installed.' };
+
+    const listed = await runGit({ dir: root, args: GIT_BRANCH_LIST_ARGS, gitBinary });
+    const locals = listed.code === 0 ? parseGitBranchList(listed.stdout) : [];
+    if (locals.includes(trimmed)) {
+      return this.runBranchSwitch(cwd, ['switch', '--', trimmed], 'checkout', trimmed);
+    }
+
+    const tracking = parseRemoteTrackingRef(trimmed);
+    if (tracking && isValidGitBranchName(tracking.branch)) {
+      if (locals.includes(tracking.branch)) {
+        return this.runBranchSwitch(cwd, ['switch', '--', tracking.branch], 'checkout', tracking.branch);
+      }
+      return this.runBranchSwitch(
+        cwd,
+        ['switch', '-c', tracking.branch, '--track', trimmed],
+        'checkout-remote',
+        tracking.branch,
+      );
+    }
+
+    return this.runBranchSwitch(cwd, ['switch', '--', trimmed], 'checkout', trimmed);
   }
 
   async createBranch(cwd: string, name: string): Promise<{ success: boolean; error?: string }> {

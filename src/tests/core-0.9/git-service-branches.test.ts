@@ -40,6 +40,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockSsh.resolveGitBinary.mockReturnValue('/usr/bin/git');
   mockSsh.runGit.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args.includes('-r')) {
+      return gitOk('origin/HEAD\norigin/main\norigin/develop\norigin/only-remote\n');
+    }
     if (args.includes('--format=%(refname:short)')) {
       return gitOk('main\ndevelop\nfeature/auth-flow\n');
     }
@@ -56,6 +59,7 @@ describe('GitService.listBranches', () => {
       current: 'develop',
       defaultBranch: 'main',
       branches: ['main', 'develop', 'feature/auth-flow'],
+      remotes: ['origin/main', 'origin/develop', 'origin/only-remote'],
     });
   });
 });
@@ -75,6 +79,23 @@ describe('GitService.checkoutBranch', () => {
       error: 'Invalid branch name',
     });
     expect(mockSsh.runGit).not.toHaveBeenCalled();
+  });
+
+  it('creates a local tracking branch for a remote that has no local counterpart', async () => {
+    await expect(gitService.checkoutBranch('/repo', 'origin/only-remote')).resolves.toEqual({ success: true });
+    expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
+      args: ['switch', '-c', 'only-remote', '--track', 'origin/only-remote'],
+    }));
+  });
+
+  it('checks out the local branch when the remote short name already exists', async () => {
+    await expect(gitService.checkoutBranch('/repo', 'origin/main')).resolves.toEqual({ success: true });
+    expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
+      args: ['switch', '--', 'main'],
+    }));
+    expect(mockSsh.runGit).not.toHaveBeenCalledWith(expect.objectContaining({
+      args: ['switch', '-c', 'main', '--track', 'origin/main'],
+    }));
   });
 });
 

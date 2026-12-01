@@ -9,6 +9,8 @@ import {
   isValidGitBranchName,
   parseDefaultBranch,
   parseGitBranchList,
+  parseGitRemoteBranchList,
+  parseRemoteTrackingRef,
 } from '../../main/services/git-cli';
 
 describe('parseGitBranchList', () => {
@@ -22,6 +24,28 @@ describe('parseGitBranchList', () => {
 
   it('strips a current-branch asterisk from plain git branch output', () => {
     expect(parseGitBranchList('* main\n  develop\n')).toEqual(['main', 'develop']);
+  });
+});
+
+describe('parseGitRemoteBranchList', () => {
+  it('keeps origin/name refs and drops HEAD', () => {
+    expect(parseGitRemoteBranchList('origin/HEAD\norigin/main\norigin/feature/auth-flow\n')).toEqual([
+      'origin/main',
+      'origin/feature/auth-flow',
+    ]);
+  });
+
+  it('strips symbolic HEAD arrows', () => {
+    expect(parseGitRemoteBranchList('origin/HEAD -> origin/main\norigin/develop\n')).toEqual([
+      'origin/develop',
+    ]);
+  });
+});
+
+describe('parseRemoteTrackingRef', () => {
+  it('splits the remote from the rest of the ref', () => {
+    expect(parseRemoteTrackingRef('origin/main')).toEqual({ remote: 'origin', branch: 'main' });
+    expect(parseRemoteTrackingRef('origin/feature/auth-flow')).toEqual({ remote: 'origin', branch: 'feature/auth-flow' });
   });
 });
 

@@ -116,6 +116,7 @@ export function summarizeGitPullOutput(text: string): string {
 }
 
 export const GIT_BRANCH_LIST_ARGS = ['--no-optional-locks', 'branch', '--format=%(refname:short)'];
+export const GIT_REMOTE_BRANCH_LIST_ARGS = ['--no-optional-locks', 'branch', '-r', '--format=%(refname:short)'];
 export const GIT_BRANCH_CURRENT_ARGS = ['--no-optional-locks', 'branch', '--show-current'];
 export const GIT_DEFAULT_BRANCH_ARGS = ['--no-optional-locks', 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'];
 
@@ -130,6 +131,26 @@ export function parseGitBranchList(output: string): string[] {
     names.push(name);
   }
   return names;
+}
+
+export function parseGitRemoteBranchList(output: string): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const raw of output.split(/\r?\n/)) {
+    const name = raw.replace(/^\*\s+/, '').split('->')[0].trim();
+    if (!name || name.endsWith('/HEAD')) continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+/** `origin/feature/foo` → `{ remote: 'origin', branch: 'feature/foo' }`. */
+export function parseRemoteTrackingRef(name: string): { remote: string; branch: string } | null {
+  const slash = name.indexOf('/');
+  if (slash <= 0 || slash === name.length - 1) return null;
+  return { remote: name.slice(0, slash), branch: name.slice(slash + 1) };
 }
 
 export function parseDefaultBranch(ref: string): string | null {

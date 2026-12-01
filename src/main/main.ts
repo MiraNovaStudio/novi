@@ -815,7 +815,7 @@ void app.whenReady().then(() => {
 
   ipcMain.handle('git-list-branches', async (_e, cwd: string) => {
     try {
-      if (!isGitEnabled()) return { current: null, defaultBranch: null, branches: [] };
+      if (!isGitEnabled()) return { current: null, defaultBranch: null, branches: [], remotes: [] };
       return await gitService.listBranches(cwd);
     } catch (error) {
       logError('Failed to list branches', error as Error);

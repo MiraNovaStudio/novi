@@ -71,6 +71,7 @@ export interface GitBranchList {
   current: string | null;
   defaultBranch: string | null;
   branches: string[];
+  remotes: string[];
 }
 
 export interface GitCredentialRequest {

@@ -36,6 +36,7 @@ describe('GitPanel branch picker', () => {
         current: 'some_really_really_long_branch_name',
         defaultBranch: 'main',
         branches: ['main', 'develop', 'some_really_really_long_branch_name', 'feature/auth-flow'],
+        remotes: ['origin/main', 'origin/only-remote'],
       }),
       gitCheckoutBranch: jest.fn().mockResolvedValue({ success: true }),
       gitCreateBranch: jest.fn().mockResolvedValue({ success: true }),
@@ -93,6 +94,20 @@ describe('GitPanel branch picker', () => {
     await mockApi.gitCreateBranch.mock.results[0].value;
     for (let i = 0; i < 4; i++) await Promise.resolve();
     expect(mockApi.gitCreateBranch).toHaveBeenCalledWith('/repo', 'feature/new-ui');
+  });
+
+  it('lists remotes and checks out a remote-only branch', async () => {
+    await openPicker();
+    const text = panel.getElement().textContent ?? '';
+    expect(text).toContain('Remote branches');
+    expect(text).toContain('origin/only-remote');
+    expect(text).toContain('origin/main');
+    const remote = Array.from(panel.getElement().querySelectorAll('span')).find((el) => el.title === 'origin/only-remote');
+    expect(remote).toBeDefined();
+    (remote!.parentElement as HTMLButtonElement).click();
+    await mockApi.gitCheckoutBranch.mock.results[0].value;
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(mockApi.gitCheckoutBranch).toHaveBeenCalledWith('/repo', 'origin/only-remote');
   });
 
   it('filters the list as you type', async () => {

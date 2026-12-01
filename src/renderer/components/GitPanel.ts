@@ -477,13 +477,15 @@ export class GitPanel extends Component {
     );
     commitBtn.style.flex = '1';
     const pushBtn = this.makeBtn(
-      this.isPushing ? '...' : '\u2191 Push',
+      this.isPushing ? 'Pushing...' : '\u2191 Push',
       () => this.handlePush(),
-      this.isPushing || this.gitStatus.ahead === 0
+      this.isPushing || this.gitStatus.ahead === 0,
+      this.isPushing
     );
     const pullBtn = this.makeBtn(
-      this.isPulling ? '...' : '\u2193 Pull',
+      this.isPulling ? 'Pulling...' : '\u2193 Pull',
       () => this.handlePull(),
+      this.isPulling,
       this.isPulling
     );
     this.commitActionsEl.append(commitBtn, pushBtn, pullBtn);
@@ -526,6 +528,17 @@ export class GitPanel extends Component {
         fontSize: '12px', textAlign: 'center', borderRadius: '8px', boxSizing: 'border-box',
       });
       this.statusContainerEl.appendChild(msg);
+    } else if (this.isPushing || this.isPulling) {
+      const row = el('div');
+      setStyles(row, {
+        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+        width: '100%', padding: '8px 12px', boxSizing: 'border-box',
+      });
+      row.appendChild(this.makeSpinner(14));
+      const label = el('span', {}, this.isPushing ? 'Pushing...' : 'Pulling...');
+      setStyles(label, { fontSize: '12px', color: '#cccccc' });
+      row.appendChild(label);
+      this.statusContainerEl.appendChild(row);
     }
 
     clearChildren(this.filesListEl);
@@ -658,14 +671,14 @@ export class GitPanel extends Component {
   private async loadBranches(): Promise<void> {
     const root = this._workspaceRoot;
     if (!root || !window.api?.gitListBranches) {
-      this.branchList = { current: this.gitStatus?.branch ?? null, defaultBranch: null, branches: [] };
+      this.branchList = { current: this.gitStatus?.branch ?? null, defaultBranch: null, branches: [], remotes: [] };
       this.syncBranchPickerBody();
       return;
     }
     try {
       this.branchList = await window.api.gitListBranches(root);
     } catch {
-      this.branchList = { current: this.gitStatus?.branch ?? null, defaultBranch: null, branches: [] };
+      this.branchList = { current: this.gitStatus?.branch ?? null, defaultBranch: null, branches: [], remotes: [] };
     }
     if (this.branchPickerEl) {
       this.syncBranchPickerBody();
@@ -673,11 +686,10 @@ export class GitPanel extends Component {
     }
   }
 
-  private filteredBranches(): string[] {
-    const branches = this.branchList?.branches ?? [];
+  private filterNames(names: string[]): string[] {
     const q = this.branchSearch.trim().toLowerCase();
-    if (!q) return branches;
-    return branches.filter((name) => name.toLowerCase().includes(q));
+    if (!q) return names;
+    return names.filter((name) => name.toLowerCase().includes(q));
   }
 
   private syncBranchPickerBody(): void {
@@ -694,10 +706,10 @@ export class GitPanel extends Component {
     const current = list.current || this.gitStatus?.branch || null;
     if (current && current.toLowerCase().includes(this.branchSearch.trim().toLowerCase())) {
       this.branchPickerBodyEl.appendChild(this.sectionLabel('Current branch'));
-      this.branchPickerBodyEl.appendChild(this.branchRow(current, true, list.defaultBranch === current));
+      this.branchPickerBodyEl.appendChild(this.branchRow(current, true, list.defaultBranch === current, false));
     }
 
-    const visible = this.filteredBranches();
+    const visible = this.filterNames(list.branches);
     this.branchPickerBodyEl.appendChild(this.sectionLabel(`All branches (${visible.length})`));
     if (visible.length === 0) {
       const empty = el('div', {}, 'No matching branches');
@@ -705,7 +717,17 @@ export class GitPanel extends Component {
       this.branchPickerBodyEl.appendChild(empty);
     } else {
       for (const name of visible) {
-        this.branchPickerBodyEl.appendChild(this.branchRow(name, name === current, list.defaultBranch === name));
+        this.branchPickerBodyEl.appendChild(this.branchRow(name, name === current, list.defaultBranch === name, false));
+      }
+    }
+
+    const remotes = this.filterNames(list.remotes ?? []);
+    if (remotes.length > 0) {
+      this.branchPickerBodyEl.appendChild(this.sectionLabel(`Remote branches (${remotes.length})`));
+      const localSet = new Set(list.branches);
+      for (const name of remotes) {
+        const short = name.includes('/') ? name.slice(name.indexOf('/') + 1) : name;
+        this.branchPickerBodyEl.appendChild(this.branchRow(name, short === current, false, localSet.has(short)));
       }
     }
   }
@@ -759,7 +781,7 @@ export class GitPanel extends Component {
     return label;
   }
 
-  private branchRow(name: string, isCurrent: boolean, isDefault: boolean): HTMLElement {
+  private branchRow(name: string, isCurrent: boolean, isDefault: boolean, hasLocal: boolean): HTMLElement {
     const row = el('button', { type: 'button' });
     setStyles(row, {
       display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
@@ -776,6 +798,7 @@ export class GitPanel extends Component {
     });
     row.append(mark, label);
     if (isDefault) row.appendChild(this.makeBadge('default'));
+    if (hasLocal) row.appendChild(this.makeBadge('local'));
     if (!this.branchBusy) {
       row.addEventListener('mouseenter', () => { row.style.backgroundColor = '#2d2d30'; });
       row.addEventListener('mouseleave', () => { row.style.backgroundColor = 'transparent'; });
@@ -786,9 +809,17 @@ export class GitPanel extends Component {
 
   private async handleCheckoutBranch(name: string): Promise<void> {
     if (this.branchBusy || !this._workspaceRoot || !window.api?.gitCheckoutBranch) return;
-    if (name === (this.branchList?.current || this.gitStatus?.branch)) {
+    const current = this.branchList?.current || this.gitStatus?.branch;
+    if (name === current) {
       this.closeBranchPicker();
       return;
+    }
+    if (current && (this.branchList?.remotes ?? []).includes(name)) {
+      const short = name.slice(name.indexOf('/') + 1);
+      if (short === current) {
+        this.closeBranchPicker();
+        return;
+      }
     }
     this.branchBusy = true;
     this.syncBranchPickerBody();
@@ -896,12 +927,38 @@ export class GitPanel extends Component {
     return btn;
   }
 
-  private makeBtn(text: string, handler: () => void, disabled: boolean): HTMLElement {
-    const btn = el('button', { type: 'button' }, text);
+  private ensureSpinKeyframes(): void {
+    if (document.getElementById('novi-spin-keyframes')) return;
+    const style = document.createElement('style');
+    style.id = 'novi-spin-keyframes';
+    style.textContent = '@keyframes novi-spin { to { transform: rotate(360deg); } }';
+    document.head.appendChild(style);
+  }
+
+  private makeSpinner(size: number): HTMLElement {
+    this.ensureSpinKeyframes();
+    const spin = el('span', { className: 'git-panel-spinner', 'aria-label': 'Working' });
+    setStyles(spin, {
+      display: 'inline-block', width: `${size}px`, height: `${size}px`,
+      border: '2px solid rgba(255,255,255,0.35)', borderTopColor: '#ffffff',
+      borderRadius: '50%', boxSizing: 'border-box', flexShrink: '0',
+      animation: 'novi-spin 0.8s linear infinite',
+    });
+    return spin;
+  }
+
+  private makeBtn(text: string, handler: () => void, disabled: boolean, busy = false): HTMLElement {
+    const btn = el('button', { type: 'button' });
     setStyles(btn, {
       padding: '6px 14px', backgroundColor: '#0e639c', color: '#ffffff',
       border: 'none', borderRadius: '8px', fontSize: '12px', cursor: 'pointer', fontWeight: '500',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
     });
+    if (busy) {
+      btn.appendChild(this.makeSpinner(12));
+      btn.setAttribute('aria-busy', 'true');
+    }
+    btn.appendChild(document.createTextNode(text));
     if (disabled) { setStyles(btn, { opacity: '0.5', cursor: 'not-allowed' }); btn.setAttribute('disabled', ''); }
     else { btn.addEventListener('click', handler); }
     return btn;
