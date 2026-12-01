@@ -437,7 +437,7 @@ describe('SettingsTab', () => {
     const h2 = tab.getElement().querySelector('h2');
     expect(h2?.textContent).toBe('Novi Settings');
     const text = tab.getElement().textContent || '';
-    expect(text).toContain('Single File Tree');
+    expect(text).toContain('Terminal follows tree');
     expect(text).toContain('each terminal tab has its own file tree');
     expect(text).toContain('Restore Previous Session');
     expect(text).toContain('restores them on next launch');

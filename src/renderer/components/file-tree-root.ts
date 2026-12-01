@@ -28,9 +28,10 @@ export function resolveHomeFileTreeRoot(selectedRoot: string | null, userHome: s
 }
 
 /**
- * Home tree: welcome / no tabs, new or opened editor files, and Single File Tree.
- * Multi-tree terminal tabs follow the shell cwd. A file opened from that tree
- * keeps it until the user goes home.
+ * Home tree: welcome / no tabs, new or opened editor files, and when
+ * Terminal follows tree is off (one shared file tree).
+ * When Terminal follows tree is on, terminal tabs follow the shell cwd.
+ * A file opened from that tree keeps it until the user goes home.
  */
 export function resolveFileTreeDisplayRoot(input: FileTreeRootInput): FileTreeRootResult {
   const home = nonempty(input.homeRoot);

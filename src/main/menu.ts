@@ -84,7 +84,6 @@ export type MenuCommand =
   | 'toggle-devtools'
   | 'about'
   | 'documentation'
-  | 'report-issue'
   | 'check-updates'
   | 'settings'
   | 'show-hidden-files';
@@ -266,10 +265,6 @@ function createMenuTemplate(mainWindow: BrowserWindow): MenuItemConstructorOptio
         {
           label: 'Documentation',
           click: () => executeCommand('documentation', mainWindow),
-        },
-        {
-          label: 'Report Issue',
-          click: () => executeCommand('report-issue', mainWindow),
         },
         { type: 'separator' },
         {

@@ -68,6 +68,16 @@ export function shouldXtermHandleKey(e: KeyboardEvent, hasSelection: boolean): b
   return true;
 }
 
+/** CSI J param 3 is "Erase Saved Lines" — `clear` on xterm terminfo includes
+ * E3=\E[3J, which would wipe the scrollback buffer. Return true so the
+ * parser handler swallows that sequence and xterm keeps history. Param 2
+ * (erase the visible screen) is left to xterm. */
+export function shouldPreserveScrollbackOnErase(params: (number | number[])[]): boolean {
+  const first = params[0];
+  const value = Array.isArray(first) ? first[0] : first;
+  return value === 3;
+}
+
 export interface TerminalConfig {
   terminalId: string;
   workspaceRoot?: string;
@@ -449,6 +459,8 @@ export class Terminal extends Component {
     });
 
     terminal.attachCustomKeyEventHandler((e: KeyboardEvent) => shouldXtermHandleKey(e, terminal.hasSelection()));
+    terminal.parser.registerCsiHandler({ final: 'J' }, (params) => shouldPreserveScrollbackOnErase(params));
+    terminal.parser.registerCsiHandler({ prefix: '?', final: 'J' }, (params) => shouldPreserveScrollbackOnErase(params));
 
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
@@ -601,7 +613,7 @@ export class Terminal extends Component {
     (window as any).__terminalAPI[this.terminalId] = {
       write: (data: string) => this.terminal?.write(data),
       serialize: () => this.serializeHistory(),
-      clear: () => this.terminal?.clear(),
+      clear: () => this.terminal?.write('\x1b[H\x1b[2J'),
       focus: () => this.terminal?.focus(),
       copy: () => this.handleCopy(),
       paste: () => this.handlePaste(),

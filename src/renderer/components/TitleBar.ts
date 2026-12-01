@@ -73,7 +73,6 @@ const MENUS: Record<string, MenuItem[]> = {
   ],
   Help: [
     { label: 'Documentation', command: 'documentation' },
-    { label: 'Report Issue', command: 'report-issue' },
     { separator: true },
     { label: 'Show Developer Tools', command: 'toggle-devtools', shortcut: 'Ctrl+Shift+I', checkbox: true, settingKey: 'devToolsEnabled', settingDefault: false, mainManaged: true },
     { separator: true },

@@ -19,7 +19,18 @@ import { Worker } from 'worker_threads';
 import { gitCredentialHelper } from './git-credential-helper.js';
 import { formatSshGitError, isSshRemoteUrl, resolveGitBinary, resolveGitSshCommand, runGit, sshHostFromRemoteUrl } from './git-ssh.js';
 import { cacheGitSshPassword, createPassphraseRequester, getGitSshPassword, rejectGitSshPassword } from './git-ssh-secret.js';
-import { GIT_STATUS_ARGS, parseGitStatusPorcelain, summarizeGitPullMessages } from './git-cli.js';
+import {
+  GIT_BRANCH_CURRENT_ARGS,
+  GIT_BRANCH_LIST_ARGS,
+  GIT_DEFAULT_BRANCH_ARGS,
+  GIT_STATUS_ARGS,
+  gitCommandError,
+  isValidGitBranchName,
+  parseDefaultBranch,
+  parseGitBranchList,
+  parseGitStatusPorcelain,
+  summarizeGitPullMessages,
+} from './git-cli.js';
 
 const EMPTY_STATUS: GitStatus = { isRepo: false, branch: null, files: [], ahead: 0, behind: 0 };
 /** `.git` is present; status files may be empty (clean tree) or unknown after a cancelled scan. */
@@ -52,6 +63,12 @@ export interface GitFileStatus {
   path: string;
   status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'staged';
   staged: boolean;
+}
+
+export interface GitBranchList {
+  current: string | null;
+  defaultBranch: string | null;
+  branches: string[];
 }
 
 class GitService {
@@ -445,6 +462,62 @@ class GitService {
   async getDiff(_cwd: string, _filePath?: string): Promise<string> {
     // Diff not implemented yet — will be added in a future sprint
     return '';
+  }
+
+  async listBranches(cwd: string): Promise<GitBranchList> {
+    const empty: GitBranchList = { current: null, defaultBranch: null, branches: [] };
+    const root = await this.findRoot(cwd) || cwd;
+    if (!isGitRepository(root)) return empty;
+    const gitBinary = resolveGitBinary();
+    if (!gitBinary) return empty;
+
+    const [listed, currentResult, defResult] = await Promise.all([
+      runGit({ dir: root, args: GIT_BRANCH_LIST_ARGS, gitBinary }),
+      runGit({ dir: root, args: GIT_BRANCH_CURRENT_ARGS, gitBinary }),
+      runGit({ dir: root, args: GIT_DEFAULT_BRANCH_ARGS, gitBinary }),
+    ]);
+
+    const branches = listed.code === 0 ? parseGitBranchList(listed.stdout) : [];
+    const current = currentResult.code === 0 ? (currentResult.stdout.trim() || null) : null;
+    let defaultBranch = defResult.code === 0 ? parseDefaultBranch(defResult.stdout) : null;
+    if (!defaultBranch) {
+      if (branches.includes('main')) defaultBranch = 'main';
+      else if (branches.includes('master')) defaultBranch = 'master';
+    }
+    return { current, defaultBranch, branches };
+  }
+
+  async checkoutBranch(cwd: string, name: string): Promise<{ success: boolean; error?: string }> {
+    return this.runBranchSwitch(cwd, ['switch', '--', name.trim()], 'checkout', name);
+  }
+
+  async createBranch(cwd: string, name: string): Promise<{ success: boolean; error?: string }> {
+    return this.runBranchSwitch(cwd, ['switch', '-c', name.trim()], 'create-branch', name);
+  }
+
+  private async runBranchSwitch(
+    cwd: string,
+    args: string[],
+    operation: string,
+    name: string,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!isValidGitBranchName(name)) {
+      return { success: false, error: 'Invalid branch name' };
+    }
+    const root = await this.findRoot(cwd) || cwd;
+    if (!isGitRepository(root)) return { success: false, error: 'Not a Git repository' };
+    const gitBinary = resolveGitBinary();
+    if (!gitBinary) {
+      return { success: false, error: 'Git is not installed.' };
+    }
+    const result = await runGit({ dir: root, args, gitBinary });
+    if (result.timedOut || result.code !== 0) {
+      const error = gitCommandError(result.stderr, result.stdout, `${operation} failed`);
+      await this.log(operation, error, false);
+      return { success: false, error };
+    }
+    await this.log(operation, name.trim(), true);
+    return { success: true };
   }
 
   // --- Authentication ---

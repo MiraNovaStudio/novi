@@ -136,7 +136,7 @@ Open Settings with `Ctrl+,` or **Novi → Settings**.
 | `wordwrap` | `false` | Soft wrap in the editor |
 | `vimode` | `false` | Enable vim keybindings |
 | `preserveNoviKeybindingsInVim` | `false` | Keep Novi shortcuts in vim mode |
-| `singlefiletree` | `false` | One shared file tree vs per-tab trees |
+| `singlefiletree` | `false` | One shared file tree. Settings **Terminal follows tree** is checked when this is `false` (the default). |
 | `keeptabs` | `true` | Restore tabs across sessions |
 | `gitenabled` | `true` | Git status in the file tree and Git panel |
 | `gitSshKey` | empty | SSH private key for Git when `~/.ssh/config` does not set `IdentityFile` for that host |
@@ -224,10 +224,10 @@ Tab types: `'file' | 'image' | 'terminal' | 'settings'`. `App.ts` owns the tab l
 
 ### File tree
 
-Controlled by `singlefiletree`:
+Controlled by Settings **Terminal follows tree** (stored as `singlefiletree`, inverted):
 
-- `false` (default) — each terminal tab tracks its own CWD; file tabs keep the tree from when the file was opened
-- `true` — one shared file tree for all tabs
+- checked (default, `singlefiletree` false) — each terminal tab tracks its own CWD; file tabs keep the tree from when the file was opened
+- unchecked (`singlefiletree` true) — one shared file tree for all tabs
 
 ### Main-process services
 

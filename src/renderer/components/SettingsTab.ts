@@ -65,7 +65,7 @@ export class SettingsTab extends Component {
   private extensionsLoaded = false;
   private vimodeEnabled = false;
   private preserveNoviKeybindingsInVimEnabled = false;
-  private singlefiletreeEnabled = false;
+  private terminalFollowsTree = true;
   private keeptabsEnabled = true;
   private gitenabledEnabled = true;
   private gitSshKey = '';
@@ -148,7 +148,7 @@ export class SettingsTab extends Component {
       }
       this.vimodeEnabled = !!(await window.api?.getSetting<boolean>('vimode', false));
       this.preserveNoviKeybindingsInVimEnabled = !!(await window.api?.getSetting<boolean>('preserveNoviKeybindingsInVim', false));
-      this.singlefiletreeEnabled = !!(await window.api?.getSetting<boolean>('singlefiletree', false));
+      this.terminalFollowsTree = !(await window.api?.getSetting<boolean>('singlefiletree', false));
       this.keeptabsEnabled = (await window.api?.getSetting<boolean>('keeptabs', true)) !== false;
       this.gitenabledEnabled = (await window.api?.getSetting<boolean>('gitenabled', true)) !== false;
       this.gitSshKey = (await window.api?.getSetting<string>('gitSshKey', '')) ?? '';
@@ -483,12 +483,12 @@ export class SettingsTab extends Component {
     this.contentEl.appendChild(sectionLabel);
 
     this.contentEl.appendChild(this.createToggleRow(
-      'Single File Tree',
-      'When unchecked, each terminal tab has its own file tree that follows that shell\'s working directory. The home screen and new editor files use a separate folder you pick. When checked, that home folder is the only file tree — terminals do not change it.',
-      this.singlefiletreeEnabled,
+      'Terminal follows tree',
+      'When checked, each terminal tab has its own file tree that follows that shell\'s working directory. The home screen and new editor files use a separate folder you pick. When unchecked, that home folder is the only file tree — terminals do not change it.',
+      this.terminalFollowsTree,
       async (enabled) => {
-        this.singlefiletreeEnabled = enabled;
-        await window.api?.setSetting('singlefiletree', enabled);
+        this.terminalFollowsTree = enabled;
+        await window.api?.setSetting('singlefiletree', !enabled);
         window.dispatchEvent(new CustomEvent('novi-singlefiletree-changed'));
       },
     ));

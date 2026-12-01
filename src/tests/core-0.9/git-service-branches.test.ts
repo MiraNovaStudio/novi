@@ -1,0 +1,88 @@
+/**
+ * © 2025-2026 MiraNova Studio. All rights reserved.
+ */
+
+jest.mock('fs', () => ({ existsSync: jest.fn(() => true), statSync: jest.fn(() => ({ isFile: () => false })) }));
+jest.mock('fs/promises', () => ({
+  mkdir: jest.fn().mockResolvedValue(undefined),
+  appendFile: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('worker_threads', () => ({ Worker: jest.fn() }));
+jest.mock('isomorphic-git/http/node', () => ({}));
+
+const mockGit = {
+  findRoot: jest.fn(async ({ filepath }: { filepath: string }) => filepath),
+  currentBranch: jest.fn(),
+  getConfig: jest.fn(),
+};
+
+jest.mock('isomorphic-git', () => ({ __esModule: true, default: mockGit }));
+
+const mockSsh = {
+  isSshRemoteUrl: jest.fn(() => false),
+  resolveGitBinary: jest.fn((): string | null => '/usr/bin/git'),
+  resolveGitSshCommand: jest.fn(),
+  sshHostFromRemoteUrl: jest.fn(),
+  runGit: jest.fn(),
+  formatSshGitError: jest.fn(),
+};
+
+jest.mock('../../main/settings', () => ({ getSetting: jest.fn(() => '') }));
+jest.mock('../../main/services/git-ssh', () => mockSsh);
+
+import { gitService } from '../../main/services/git-service';
+
+function gitOk(stdout: string) {
+  return { code: 0, stdout, stderr: '', timedOut: false };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockSsh.resolveGitBinary.mockReturnValue('/usr/bin/git');
+  mockSsh.runGit.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args.includes('--format=%(refname:short)')) {
+      return gitOk('main\ndevelop\nfeature/auth-flow\n');
+    }
+    if (args.includes('--show-current')) return gitOk('develop\n');
+    if (args.includes('symbolic-ref')) return gitOk('refs/remotes/origin/main\n');
+    if (args[0] === 'switch') return gitOk('');
+    return { code: 1, stdout: '', stderr: 'unexpected', timedOut: false };
+  });
+});
+
+describe('GitService.listBranches', () => {
+  it('returns local branches, the current name, and origin HEAD as default', async () => {
+    await expect(gitService.listBranches('/repo')).resolves.toEqual({
+      current: 'develop',
+      defaultBranch: 'main',
+      branches: ['main', 'develop', 'feature/auth-flow'],
+    });
+  });
+});
+
+describe('GitService.checkoutBranch', () => {
+  it('switches with git switch', async () => {
+    await expect(gitService.checkoutBranch('/repo', 'main')).resolves.toEqual({ success: true });
+    expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
+      dir: '/repo',
+      args: ['switch', '--', 'main'],
+    }));
+  });
+
+  it('rejects an invalid name without calling git', async () => {
+    await expect(gitService.checkoutBranch('/repo', 'has space')).resolves.toEqual({
+      success: false,
+      error: 'Invalid branch name',
+    });
+    expect(mockSsh.runGit).not.toHaveBeenCalled();
+  });
+});
+
+describe('GitService.createBranch', () => {
+  it('creates and checks out with git switch -c', async () => {
+    await expect(gitService.createBranch('/repo', 'feature/new-ui')).resolves.toEqual({ success: true });
+    expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
+      args: ['switch', '-c', 'feature/new-ui'],
+    }));
+  });
+});

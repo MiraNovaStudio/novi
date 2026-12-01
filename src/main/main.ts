@@ -216,8 +216,8 @@ function createWindow(): void {
     });
   });
 
-  // Popup windows opened via window.open() (Help > Documentation/Report Issue,
-  // etc.) are external content — they have no active tab, so the app's own
+  // Popup windows opened via window.open() (Help > Documentation, etc.) are
+  // external content — they have no active tab, so the app's own
   // Edit/View menu items would be nonfunctional there. Strip the menu they'd
   // otherwise inherit from Menu.setApplicationMenu().
   mainWindow.webContents.on('did-create-window', (childWindow) => {
@@ -809,6 +809,36 @@ void app.whenReady().then(() => {
       return await gitService.getDiff(cwd, filePath);
     } catch (error) {
       logError('Failed to get diff', error as Error);
+      throw error;
+    }
+  });
+
+  ipcMain.handle('git-list-branches', async (_e, cwd: string) => {
+    try {
+      if (!isGitEnabled()) return { current: null, defaultBranch: null, branches: [] };
+      return await gitService.listBranches(cwd);
+    } catch (error) {
+      logError('Failed to list branches', error as Error);
+      throw error;
+    }
+  });
+
+  ipcMain.handle('git-checkout-branch', async (_e, cwd: string, name: string) => {
+    try {
+      if (!isGitEnabled()) return { success: false, error: 'Git is disabled' };
+      return await gitService.checkoutBranch(cwd, name);
+    } catch (error) {
+      logError('Failed to checkout branch', error as Error);
+      throw error;
+    }
+  });
+
+  ipcMain.handle('git-create-branch', async (_e, cwd: string, name: string) => {
+    try {
+      if (!isGitEnabled()) return { success: false, error: 'Git is disabled' };
+      return await gitService.createBranch(cwd, name);
+    } catch (error) {
+      logError('Failed to create branch', error as Error);
       throw error;
     }
   });

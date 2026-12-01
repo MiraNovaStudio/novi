@@ -67,6 +67,12 @@ export interface GitOperationResult {
   messages?: string[];
 }
 
+export interface GitBranchList {
+  current: string | null;
+  defaultBranch: string | null;
+  branches: string[];
+}
+
 export interface GitCredentialRequest {
   type: 'password' | 'username' | 'passphrase';
   prompt: string;
@@ -133,6 +139,9 @@ declare global {
       gitPull: (cwd: string) => Promise<GitOperationResult>;
       gitFetch: (cwd: string) => Promise<GitOperationResult>;
       gitGetDiff: (cwd: string, filePath?: string) => Promise<string>;
+      gitListBranches: (cwd: string) => Promise<GitBranchList>;
+      gitCheckoutBranch: (cwd: string, name: string) => Promise<GitOperationResult>;
+      gitCreateBranch: (cwd: string, name: string) => Promise<GitOperationResult>;
       gitStartWatching: (repoPath: string) => Promise<void>;
       gitStopWatching: () => Promise<void>;
       gitOnChange: (callback: (event: { type: string; path: string }) => void) => void;

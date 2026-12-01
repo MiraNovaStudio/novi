@@ -8,7 +8,7 @@
 
 import { Component } from '../core/component.js';
 import { el, clearChildren, setStyles } from '../core/dom.js';
-import type { GitStatus, GitFileStatus } from '../../types/global';
+import type { GitStatus, GitFileStatus, GitBranchList } from '../../types/global';
 
 /** Wait after a git-change event before refreshing. git status is cheap. */
 export const GIT_PANEL_REFRESH_DEBOUNCE_MS = 300;
@@ -48,6 +48,16 @@ export class GitPanel extends Component {
   private remoteFetchInFlight = false;
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   private statusToken = 0;
+  private branchPickerEl: HTMLElement | null = null;
+  private branchPickerBodyEl: HTMLElement | null = null;
+  private branchPickerCreateEl: HTMLElement | null = null;
+  private branchSearch = '';
+  private branchList: GitBranchList | null = null;
+  private creatingBranch = false;
+  private newBranchName = '';
+  private branchBusy = false;
+  private onDocPointerDown: ((e: MouseEvent) => void) | null = null;
+  private onDocKeyDown: ((e: KeyboardEvent) => void) | null = null;
 
   // DOM elements — the commit textarea is created once and never replaced,
   // so a git-status poll cannot steal focus while the user is typing.
@@ -70,6 +80,7 @@ export class GitPanel extends Component {
     setStyles(this.containerEl, {
       display: 'flex', flexDirection: 'column', height: '100%',
       backgroundColor: '#252526', color: '#cccccc', overflow: 'hidden',
+      position: 'relative',
     });
   }
 
@@ -77,6 +88,7 @@ export class GitPanel extends Component {
     const changed = this._workspaceRoot !== root;
     this._workspaceRoot = root;
     if (changed) {
+      this.closeBranchPicker();
       this.gitStatus = null;
       this.render();
       if (root) this.startWatching();
@@ -148,6 +160,7 @@ export class GitPanel extends Component {
       if (this.changeDebounceTimer) { clearTimeout(this.changeDebounceTimer); this.changeDebounceTimer = null; }
       this.stopRemotePoll();
       this.stopStatusTimer();
+      this.closeBranchPicker();
       window.api?.gitRemoveChangeListener?.();
       window.api?.gitStopWatching?.().catch(() => {});
     });
@@ -414,30 +427,44 @@ export class GitPanel extends Component {
     const unstagedFiles = this.gitStatus.files.filter(f => !f.staged);
     const typing = document.activeElement === this.commitTextarea;
 
-    clearChildren(this.headerEl);
-    const branchLabel = this.gitStatus.branch || 'detached';
-    const branchInfo = el('div');
-    setStyles(branchInfo, {
-      display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px',
-      flex: '1', minWidth: '0', overflow: 'hidden',
-    });
-    const gitIcon = el('span', {}, '\u2387');
-    setStyles(gitIcon, { flexShrink: '0' });
-    const branchName = el('span', { title: branchLabel }, branchLabel);
-    setStyles(branchName, {
-      fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis',
-      whiteSpace: 'nowrap', minWidth: '0', flex: '1',
-    });
-    branchInfo.append(gitIcon, branchName);
-    if (this.gitStatus.ahead > 0) branchInfo.appendChild(this.makeBadge(`\u2191${this.gitStatus.ahead}`));
-    if (this.gitStatus.behind > 0) branchInfo.appendChild(this.makeBadge(`\u2193${this.gitStatus.behind}`));
-    const headerBtns = el('div');
-    setStyles(headerBtns, { display: 'flex', gap: '4px', flexShrink: '0' });
-    headerBtns.appendChild(this.makeIconBtn('\u27F3', 'Refresh', () => { void this.refreshRemote(); }));
-    if (this.onToggleFiles) {
-      headerBtns.appendChild(this.makeIconBtn('\u2190', 'Show Files', () => this.onToggleFiles!()));
+    if (!this.branchPickerEl) {
+      clearChildren(this.headerEl);
+      const branchLabel = this.gitStatus.branch || 'detached';
+      const branchInfo = el('div');
+      setStyles(branchInfo, {
+        display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px',
+        flex: '1', minWidth: '0', overflow: 'hidden',
+      });
+      const trigger = el('button', { type: 'button', className: 'git-branch-trigger', title: branchLabel });
+      setStyles(trigger, {
+        display: 'flex', alignItems: 'center', gap: '6px',
+        flex: '1', minWidth: '0', overflow: 'hidden',
+        backgroundColor: '#2d2d30', border: 'none', borderRadius: '8px',
+        color: '#cccccc', fontSize: '12px', fontFamily: 'inherit',
+        padding: '4px 8px', cursor: 'pointer',
+      });
+      const gitIcon = el('span', {}, '\u2387');
+      setStyles(gitIcon, { flexShrink: '0' });
+      const branchName = el('span', { title: branchLabel }, branchLabel);
+      setStyles(branchName, {
+        fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap', minWidth: '0', flex: '1', textAlign: 'left',
+      });
+      const chevron = el('span', {}, '\u25BE');
+      setStyles(chevron, { flexShrink: '0', fontSize: '10px', opacity: '0.8' });
+      trigger.append(gitIcon, branchName, chevron);
+      trigger.addEventListener('click', (e) => { e.stopPropagation(); void this.toggleBranchPicker(); });
+      branchInfo.appendChild(trigger);
+      if (this.gitStatus.ahead > 0) branchInfo.appendChild(this.makeBadge(`\u2191${this.gitStatus.ahead}`));
+      if (this.gitStatus.behind > 0) branchInfo.appendChild(this.makeBadge(`\u2193${this.gitStatus.behind}`));
+      const headerBtns = el('div');
+      setStyles(headerBtns, { display: 'flex', gap: '4px', flexShrink: '0' });
+      headerBtns.appendChild(this.makeIconBtn('\u27F3', 'Refresh', () => { void this.refreshRemote(); }));
+      if (this.onToggleFiles) {
+        headerBtns.appendChild(this.makeIconBtn('\u2190', 'Show Files', () => this.onToggleFiles!()));
+      }
+      this.headerEl.append(branchInfo, headerBtns);
     }
-    this.headerEl.append(branchInfo, headerBtns);
 
     if (!typing) this.commitTextarea.value = this.commitMessage;
     this.commitTextarea.disabled = this.isCommitting;
@@ -532,6 +559,275 @@ export class GitPanel extends Component {
     }
     this.emptyEl = wrapper;
     this.containerEl.appendChild(wrapper);
+  }
+
+  private async toggleBranchPicker(): Promise<void> {
+    if (this.branchPickerEl) this.closeBranchPicker();
+    else await this.openBranchPicker();
+  }
+
+  private async openBranchPicker(): Promise<void> {
+    if (this.branchPickerEl || !this._workspaceRoot) return;
+    this.branchSearch = '';
+    this.creatingBranch = false;
+    this.newBranchName = '';
+    this.branchList = null;
+    this.buildBranchPicker();
+    this.onDocPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (target && this.branchPickerEl?.contains(target)) return;
+      if (target instanceof Element && target.closest('.git-branch-trigger')) return;
+      this.closeBranchPicker();
+    };
+    this.onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (this.creatingBranch) {
+        this.creatingBranch = false;
+        this.syncBranchPickerCreate();
+        return;
+      }
+      this.closeBranchPicker();
+    };
+    document.addEventListener('mousedown', this.onDocPointerDown);
+    document.addEventListener('keydown', this.onDocKeyDown);
+    await this.loadBranches();
+  }
+
+  private closeBranchPicker(): void {
+    if (this.onDocPointerDown) document.removeEventListener('mousedown', this.onDocPointerDown);
+    if (this.onDocKeyDown) document.removeEventListener('keydown', this.onDocKeyDown);
+    this.onDocPointerDown = null;
+    this.onDocKeyDown = null;
+    this.branchPickerEl?.remove();
+    this.branchPickerEl = null;
+    this.branchPickerBodyEl = null;
+    this.branchPickerCreateEl = null;
+    this.creatingBranch = false;
+    this.branchBusy = false;
+  }
+
+  private buildBranchPicker(): void {
+    const picker = el('div', { className: 'git-branch-picker' });
+    setStyles(picker, {
+      position: 'absolute', top: '38px', left: '8px', right: '8px',
+      maxHeight: '70%', display: 'flex', flexDirection: 'column',
+      backgroundColor: '#1e1e1e', borderRadius: '8px', zIndex: '20',
+      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)', padding: '8px 0 4px',
+    });
+
+    const searchWrap = el('div');
+    setStyles(searchWrap, { padding: '4px 10px 8px', flexShrink: '0' });
+    const search = document.createElement('input');
+    search.type = 'text';
+    search.placeholder = 'Select a branch...';
+    search.value = this.branchSearch;
+    setStyles(search, {
+      width: '100%', padding: '8px 10px 8px 28px', backgroundColor: '#2d2d30',
+      color: '#cccccc', border: '1px solid #0078d4', borderRadius: '6px',
+      fontSize: '12px', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box',
+    });
+    search.addEventListener('input', () => {
+      this.branchSearch = search.value;
+      this.syncBranchPickerBody();
+    });
+    search.addEventListener('keydown', (e) => e.stopPropagation());
+    const searchBox = el('div');
+    setStyles(searchBox, { position: 'relative' });
+    const icon = el('span', {}, '\u2315');
+    setStyles(icon, {
+      position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)',
+      opacity: '0.7', fontSize: '13px', pointerEvents: 'none',
+    });
+    searchBox.append(icon, search);
+    searchWrap.appendChild(searchBox);
+
+    this.branchPickerBodyEl = el('div');
+    setStyles(this.branchPickerBodyEl, { flex: '1', overflow: 'auto', minHeight: '0' });
+
+    this.branchPickerCreateEl = el('div');
+    setStyles(this.branchPickerCreateEl, { flexShrink: '0', padding: '4px 4px 6px' });
+
+    picker.append(searchWrap, this.branchPickerBodyEl, this.branchPickerCreateEl);
+    this.branchPickerEl = picker;
+    this.containerEl.appendChild(picker);
+    this.syncBranchPickerBody();
+    this.syncBranchPickerCreate();
+    setTimeout(() => search.focus(), 0);
+  }
+
+  private async loadBranches(): Promise<void> {
+    const root = this._workspaceRoot;
+    if (!root || !window.api?.gitListBranches) {
+      this.branchList = { current: this.gitStatus?.branch ?? null, defaultBranch: null, branches: [] };
+      this.syncBranchPickerBody();
+      return;
+    }
+    try {
+      this.branchList = await window.api.gitListBranches(root);
+    } catch {
+      this.branchList = { current: this.gitStatus?.branch ?? null, defaultBranch: null, branches: [] };
+    }
+    if (this.branchPickerEl) {
+      this.syncBranchPickerBody();
+      this.syncBranchPickerCreate();
+    }
+  }
+
+  private filteredBranches(): string[] {
+    const branches = this.branchList?.branches ?? [];
+    const q = this.branchSearch.trim().toLowerCase();
+    if (!q) return branches;
+    return branches.filter((name) => name.toLowerCase().includes(q));
+  }
+
+  private syncBranchPickerBody(): void {
+    if (!this.branchPickerBodyEl) return;
+    clearChildren(this.branchPickerBodyEl);
+    const list = this.branchList;
+    if (!list) {
+      const loading = el('div', {}, 'Loading branches...');
+      setStyles(loading, { padding: '12px', fontSize: '12px', color: '#808080', textAlign: 'center' });
+      this.branchPickerBodyEl.appendChild(loading);
+      return;
+    }
+
+    const current = list.current || this.gitStatus?.branch || null;
+    if (current && current.toLowerCase().includes(this.branchSearch.trim().toLowerCase())) {
+      this.branchPickerBodyEl.appendChild(this.sectionLabel('Current branch'));
+      this.branchPickerBodyEl.appendChild(this.branchRow(current, true, list.defaultBranch === current));
+    }
+
+    const visible = this.filteredBranches();
+    this.branchPickerBodyEl.appendChild(this.sectionLabel(`All branches (${visible.length})`));
+    if (visible.length === 0) {
+      const empty = el('div', {}, 'No matching branches');
+      setStyles(empty, { padding: '8px 14px', fontSize: '12px', color: '#808080' });
+      this.branchPickerBodyEl.appendChild(empty);
+    } else {
+      for (const name of visible) {
+        this.branchPickerBodyEl.appendChild(this.branchRow(name, name === current, list.defaultBranch === name));
+      }
+    }
+  }
+
+  private syncBranchPickerCreate(): void {
+    if (!this.branchPickerCreateEl) return;
+    clearChildren(this.branchPickerCreateEl);
+    if (this.creatingBranch) {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.placeholder = 'New branch name...';
+      input.value = this.newBranchName;
+      setStyles(input, {
+        width: '100%', padding: '8px 10px', backgroundColor: '#2d2d30', color: '#cccccc',
+        border: '1px solid #0078d4', borderRadius: '6px', fontSize: '12px',
+        fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box',
+      });
+      input.addEventListener('input', () => { this.newBranchName = input.value; });
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); void this.submitCreateBranch(); }
+        else if (e.key === 'Escape') { e.preventDefault(); this.creatingBranch = false; this.syncBranchPickerCreate(); }
+      });
+      this.branchPickerCreateEl.appendChild(input);
+      setTimeout(() => input.focus(), 0);
+      return;
+    }
+    const row = el('button', { type: 'button' });
+    setStyles(row, {
+      display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
+      background: 'none', border: 'none', color: '#cccccc', fontSize: '12px',
+      fontFamily: 'inherit', padding: '8px 10px', cursor: 'pointer', borderRadius: '6px',
+      textAlign: 'left',
+    });
+    row.append(el('span', {}, '+'), el('span', {}, 'Create new branch...'));
+    row.addEventListener('mouseenter', () => { row.style.backgroundColor = '#2d2d30'; });
+    row.addEventListener('mouseleave', () => { row.style.backgroundColor = 'transparent'; });
+    row.addEventListener('click', () => {
+      this.creatingBranch = true;
+      this.newBranchName = '';
+      this.syncBranchPickerCreate();
+    });
+    this.branchPickerCreateEl.appendChild(row);
+  }
+
+  private sectionLabel(text: string): HTMLElement {
+    const label = el('div', {}, text);
+    setStyles(label, {
+      padding: '8px 14px 4px', fontSize: '11px', color: '#808080', fontWeight: '600',
+    });
+    return label;
+  }
+
+  private branchRow(name: string, isCurrent: boolean, isDefault: boolean): HTMLElement {
+    const row = el('button', { type: 'button' });
+    setStyles(row, {
+      display: 'flex', alignItems: 'center', gap: '8px', width: '100%',
+      background: 'none', border: 'none', color: '#cccccc', fontSize: '12px',
+      fontFamily: 'inherit', padding: '6px 14px', cursor: this.branchBusy ? 'default' : 'pointer',
+      textAlign: 'left',
+    });
+    const mark = el('span', {}, isCurrent ? '\u2713' : '');
+    setStyles(mark, { width: '14px', flexShrink: '0', color: '#73c991' });
+    const label = el('span', { title: name }, name);
+    setStyles(label, {
+      flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap', fontWeight: isCurrent ? '600' : '400',
+    });
+    row.append(mark, label);
+    if (isDefault) row.appendChild(this.makeBadge('default'));
+    if (!this.branchBusy) {
+      row.addEventListener('mouseenter', () => { row.style.backgroundColor = '#2d2d30'; });
+      row.addEventListener('mouseleave', () => { row.style.backgroundColor = 'transparent'; });
+      row.addEventListener('click', () => { void this.handleCheckoutBranch(name); });
+    }
+    return row;
+  }
+
+  private async handleCheckoutBranch(name: string): Promise<void> {
+    if (this.branchBusy || !this._workspaceRoot || !window.api?.gitCheckoutBranch) return;
+    if (name === (this.branchList?.current || this.gitStatus?.branch)) {
+      this.closeBranchPicker();
+      return;
+    }
+    this.branchBusy = true;
+    this.syncBranchPickerBody();
+    try {
+      const result = await window.api.gitCheckoutBranch(this._workspaceRoot, name);
+      if (result.success) {
+        this.closeBranchPicker();
+        await this.refreshStatus();
+      } else {
+        this.branchBusy = false;
+        this.closeBranchPicker();
+        this.announceOperation(result.error || 'Could not switch branch', true);
+      }
+    } catch {
+      this.branchBusy = false;
+      this.closeBranchPicker();
+      this.announceOperation('Could not switch branch', true);
+    }
+  }
+
+  private async submitCreateBranch(): Promise<void> {
+    const name = this.newBranchName.trim();
+    if (!name || this.branchBusy || !this._workspaceRoot || !window.api?.gitCreateBranch) return;
+    this.branchBusy = true;
+    try {
+      const result = await window.api.gitCreateBranch(this._workspaceRoot, name);
+      if (result.success) {
+        this.closeBranchPicker();
+        await this.refreshStatus();
+      } else {
+        this.branchBusy = false;
+        this.closeBranchPicker();
+        this.announceOperation(result.error || 'Could not create branch', true);
+      }
+    } catch {
+      this.branchBusy = false;
+      this.closeBranchPicker();
+      this.announceOperation('Could not create branch', true);
+    }
   }
 
   private renderFileSection(title: string, files: GitFileStatus[], onAction: (f: GitFileStatus) => void, actionLabel: string, actionTitle: string): HTMLElement {

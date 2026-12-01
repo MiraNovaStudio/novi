@@ -57,6 +57,9 @@ contextBridge.exposeInMainWorld('api', {
   gitPull: (cwd: string) => ipcRenderer.invoke('git-pull', cwd),
   gitFetch: (cwd: string) => ipcRenderer.invoke('git-fetch', cwd),
   gitGetDiff: (cwd: string, filePath?: string) => ipcRenderer.invoke('git-get-diff', cwd, filePath),
+  gitListBranches: (cwd: string) => ipcRenderer.invoke('git-list-branches', cwd),
+  gitCheckoutBranch: (cwd: string, name: string) => ipcRenderer.invoke('git-checkout-branch', cwd, name),
+  gitCreateBranch: (cwd: string, name: string) => ipcRenderer.invoke('git-create-branch', cwd, name),
   
   // Git watcher (event-driven monitoring)
   gitStartWatching: (repoPath: string) => ipcRenderer.invoke('git-start-watching', repoPath),

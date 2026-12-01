@@ -43,7 +43,7 @@ describe('resolveFileTreeDisplayRoot', () => {
     })).toEqual({ root: '/repo/src', isHomeTree: false });
   });
 
-  it('follows the terminal cwd when Single File Tree is off', () => {
+  it('follows the terminal cwd when Terminal follows tree is on', () => {
     expect(resolveFileTreeDisplayRoot({
       singleFileTree: false,
       homeRoot: '/home/project',
@@ -52,7 +52,7 @@ describe('resolveFileTreeDisplayRoot', () => {
     })).toEqual({ root: '/tmp/work', isHomeTree: false });
   });
 
-  it('uses only the home tree when Single File Tree is on, including terminals', () => {
+  it('uses only the home tree when Terminal follows tree is off, including terminals', () => {
     expect(resolveFileTreeDisplayRoot({
       singleFileTree: true,
       homeRoot: '/home/project',
