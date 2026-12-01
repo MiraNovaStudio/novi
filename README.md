@@ -12,7 +12,7 @@ Novi is developed and maintained by [MiraNova Studio](https://miranova.studio).
 
 ## Status
 
-**Active development** — v0.9.2
+**Active development** — v0.9.3
 
 Supported platforms: **Linux** and **Windows**. macOS is not a current target.
 
