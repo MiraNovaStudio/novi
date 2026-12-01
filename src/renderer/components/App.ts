@@ -20,6 +20,7 @@ import { ImageEditor } from './ImageEditor.js';
 import { planImageEditorSync } from './image-editor-sync.js';
 import { FileTree } from './FileTree.js';
 import { resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from './file-tree-root.js';
+import { shouldShowHomeOnRestore } from './workspace-restore.js';
 import { GitPanel } from './GitPanel.js';
 import { Terminal } from './Terminal.js';
 import { SettingsTab } from './SettingsTab.js';
@@ -234,6 +235,7 @@ export class App extends Component {
         this.showWelcome = true;
         this.setActiveTab(null);
         this.updateContentVisibility();
+        void this.saveWorkspace();
       },
       onTabSwitch: (tab) => this.onTabSwitch(tab),
       onTabClose: (tabId) => this.onTabClose(tabId),
@@ -934,9 +936,12 @@ export class App extends Component {
 
       await ensureReady('tabbar-ready');
 
-      // Only create an initial terminal if there are no saved terminals to restore
-      if (!workspace.openTerminals?.length) {
-        this.createInitialTerminal();
+      // A saved session with no terminals is the home screen — do not spawn
+      // a new one. Fresh installs (no workspace file) still go through
+      // createInitialTerminal() above.
+      if (shouldShowHomeOnRestore(workspace)) {
+        this.showWelcome = true;
+        this.setActiveTab(null);
       }
 
       // Restore files
