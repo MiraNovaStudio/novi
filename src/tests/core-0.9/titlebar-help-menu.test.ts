@@ -3,7 +3,7 @@
  */
 
 /**
- * Help menu no longer links to the retired contact page.
+ * Help menu no longer links to retired public pages.
  */
 
 import { TitleBar } from '../../renderer/components/TitleBar';
@@ -42,9 +42,13 @@ describe('TitleBar Help menu', () => {
     expect(labels).not.toContain('Report Issue');
   });
 
-  it('still includes Documentation and About Novi', () => {
+  it('does not include Documentation', () => {
     const labels = openHelpMenu();
-    expect(labels).toContain('Documentation');
+    expect(labels).not.toContain('Documentation');
+  });
+
+  it('still includes About Novi', () => {
+    const labels = openHelpMenu();
     expect(labels).toContain('About Novi');
   });
 });

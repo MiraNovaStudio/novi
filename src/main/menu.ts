@@ -83,7 +83,6 @@ export type MenuCommand =
   | 'reset-workspace'
   | 'toggle-devtools'
   | 'about'
-  | 'documentation'
   | 'check-updates'
   | 'settings'
   | 'show-hidden-files';
@@ -262,11 +261,6 @@ function createMenuTemplate(mainWindow: BrowserWindow): MenuItemConstructorOptio
     {
       label: 'Help',
       submenu: [
-        {
-          label: 'Documentation',
-          click: () => executeCommand('documentation', mainWindow),
-        },
-        { type: 'separator' },
         {
           label: !!getSetting<boolean>('devToolsEnabled', false) ? 'Disable Developer Tools' : 'Enable Developer Tools',
           accelerator: accel['toggle-devtools'],

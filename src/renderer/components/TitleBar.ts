@@ -72,8 +72,6 @@ const MENUS: Record<string, MenuItem[]> = {
     { label: 'Clear Workspace', command: 'reset-workspace' },
   ],
   Help: [
-    { label: 'Documentation', command: 'documentation' },
-    { separator: true },
     { label: 'Show Developer Tools', command: 'toggle-devtools', shortcut: 'Ctrl+Shift+I', checkbox: true, settingKey: 'devToolsEnabled', settingDefault: false, mainManaged: true },
     { separator: true },
     { label: 'Check for Updates', command: 'check-updates' },
