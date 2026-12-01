@@ -117,7 +117,7 @@ export class FileTree extends Component {
     this.headerEl = el('div', {}, this.titleEl, this.headerBtnsEl);
     setStyles(this.headerEl, {
       display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-      height: '35px', padding: '0 12px', borderBottom: '1px solid #3e3e42',
+      height: '35px', padding: '0 12px',
       backgroundColor: '#252526',
     });
     if (this.config.hideHeader) this.headerEl.style.display = 'none';

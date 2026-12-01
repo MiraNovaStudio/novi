@@ -163,20 +163,20 @@ export class App extends Component {
     const titleBarContainer = el('div', { style: 'display: contents;' });
 
     // Main content
-    const mainContent = el('div', { style: 'display: flex; flex: 1; overflow: hidden;' });
+    const mainContent = el('div', { style: 'display: flex; flex: 1; overflow: hidden; padding: 8px 8px 0 8px; background-color: #1e1e1e;' });
 
     // Sidebar
     this.fileTreeContainerEl = el('div', { style: 'display: flex; flex-direction: column; height: 100%;' });
     this.gitPanelContainerEl = el('div', { style: 'display: none; flex-direction: column; height: 100%;' });
     this.settingsSidebarContainerEl = el('div', { style: 'display: none; flex-direction: column; height: 100%;' });
-    this.sidebarEl = el('div', { style: `background-color: #252526; border-right: 1px solid #3e3e42; overflow: auto; width: ${this.sidebarWidth}px; flex-shrink: 0;` },
+    this.sidebarEl = el('div', { style: `background-color: #252526; border-radius: 12px; overflow: hidden; width: ${this.sidebarWidth}px; flex-shrink: 0;` },
       this.fileTreeContainerEl,
       this.gitPanelContainerEl,
       this.settingsSidebarContainerEl,
     );
 
     // Resize divider — invisible, only shows col-resize cursor
-    this.dividerEl = el('div', { style: 'width: 0; padding: 0 2px; cursor: col-resize; background-color: transparent; margin: 0 -2px; position: relative; z-index: 1;' });
+    this.dividerEl = el('div', { style: 'width: 8px; flex-shrink: 0; cursor: col-resize; background-color: transparent;' });
     this.dividerEl.addEventListener('mousedown', (e) => { e.preventDefault(); this.startResize(); });
 
     // Editor area
@@ -194,7 +194,7 @@ export class App extends Component {
     this.imageEditorContainerEl = el('div', { style: 'display: contents;' });
     this.settingsContainerEl = el('div', { style: 'flex: 1; display: none; flex-direction: column; overflow: hidden;' });
 
-    const contentArea = el('div', { style: 'flex: 1; display: flex; flex-direction: column; overflow: hidden;' },
+    const contentArea = el('div', { style: 'flex: 1; display: flex; flex-direction: column; overflow: hidden; margin: 0 8px 8px 8px; border-radius: 10px; background-color: #1e1e1e;' },
       this.welcomeEl,
       this.terminalContainerEl,
       this.monacoContainerEl,
@@ -202,7 +202,7 @@ export class App extends Component {
       this.settingsContainerEl,
     );
 
-    this.editorAreaEl = el('div', { style: 'flex: 1; display: flex; flex-direction: column; overflow: hidden;' },
+    this.editorAreaEl = el('div', { style: 'flex: 1; display: flex; flex-direction: column; overflow: hidden; background-color: #252526; border-radius: 12px;' },
       tabBarContainer,
       contentArea,
     );
@@ -212,7 +212,7 @@ export class App extends Component {
     mainContent.appendChild(this.editorAreaEl);
 
     // StatusBar container
-    this.statusBarContainerEl = el('div');
+    this.statusBarContainerEl = el('div', { style: 'padding: 8px; background-color: #1e1e1e;' });
 
     this.el.appendChild(titleBarContainer);
     this.el.appendChild(mainContent);
@@ -2083,7 +2083,8 @@ export class App extends Component {
     this.isResizing = true;
 
     const onMove = (e: MouseEvent) => {
-      this.sidebarWidth = Math.max(150, Math.min(600, e.clientX));
+      const left = this.sidebarEl.getBoundingClientRect().left;
+      this.sidebarWidth = Math.max(150, Math.min(600, e.clientX - left));
       this.sidebarEl.style.width = `${this.sidebarWidth}px`;
     };
     const onUp = () => {

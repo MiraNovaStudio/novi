@@ -41,7 +41,7 @@ export class StatusBar extends Component {
       padding: '0 12px',
       fontSize: '12px',
       userSelect: 'none',
-      borderTop: '1px solid #005a9e',
+      borderRadius: '10px',
     });
 
     this.pathSpan = el('span');

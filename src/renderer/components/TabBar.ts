@@ -53,15 +53,16 @@ export class TabBar extends Component {
     this.config = config;
     Object.assign(this.el.style, {
       display: 'flex',
-      alignItems: 'stretch',
-      backgroundColor: '#252526',
-      borderBottom: '1px solid #3e3e42',
-      height: '35px',
+      alignItems: 'center',
+      gap: '6px',
+      backgroundColor: 'transparent',
+      height: '46px',
       overflowX: 'auto',
       overflowY: 'hidden',
       userSelect: 'none',
-      padding: '0',
+      padding: '0 8px',
       margin: '0',
+      flexShrink: '0',
     });
     this.render();
   }
@@ -207,8 +208,9 @@ export class TabBar extends Component {
     const tabEl = el('div', {
       style: [
         'display: flex', 'align-items: center', 'padding: 0 12px',
-        'font-size: 13px', 'cursor: pointer', 'border-right: 1px solid #3e3e42',
-        'transition: background-color 0.15s ease', 'min-width: 100px', 'max-width: 200px',
+        'box-sizing: border-box', 'height: 30px', 'flex: 0 0 240px', 'width: 240px',
+        'font-size: 13px', 'cursor: pointer', 'border-radius: 8px',
+        'transition: background-color 0.15s ease',
         `background-color: ${isActive ? '#3e3e40' : '#2d2d30'}`,
         `color: ${isActive ? '#ffffff' : '#cccccc'}`,
       ].join(';'),

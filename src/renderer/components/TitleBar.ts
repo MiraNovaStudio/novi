@@ -113,7 +113,6 @@ export class TitleBar extends Component {
       color: '#cccccc',
       WebkitAppRegion: 'drag',
       userSelect: 'none',
-      borderBottom: '1px solid #3e3e42',
       alignItems: 'center',
       justifyContent: 'space-between',
       padding: '0 8px',
