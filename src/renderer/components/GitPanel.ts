@@ -20,6 +20,8 @@ export const GIT_PANEL_STATUS_STEP_MS = 3000;
 export const GIT_PANEL_STAGED = '#237a46';
 /** Muted dark red for unstaged files — readable, not alarm-red. */
 export const GIT_PANEL_UNSTAGED = '#8a3d3d';
+/** Wide enough for "↑ Push" / "Commit" / "↓ Pull" at 12px so labels never clip. */
+export const GIT_PANEL_ACTION_MIN_WIDTH = '72px';
 
 export interface GitPanelConfig {
   workspaceRoot: string | null;
@@ -407,7 +409,7 @@ export class GitPanel extends Component {
 
     this.commitActionsEl = el('div');
     setStyles(this.commitActionsEl, {
-      display: 'flex', gap: '6px', marginBottom: '8px',
+      display: 'flex', gap: '4px', marginBottom: '8px',
       width: '100%', minWidth: '0', boxSizing: 'border-box',
     });
 
@@ -493,13 +495,12 @@ export class GitPanel extends Component {
       this.isPulling
     );
     const actionBtnSize: Partial<CSSStyleDeclaration> = {
-      flex: '1 1 0',
-      minWidth: '0',
-      width: 'auto',
+      flex: `1 0 ${GIT_PANEL_ACTION_MIN_WIDTH}`,
+      minWidth: GIT_PANEL_ACTION_MIN_WIDTH,
       boxSizing: 'border-box',
       textAlign: 'center',
       whiteSpace: 'nowrap',
-      overflow: 'hidden',
+      overflow: 'visible',
       padding: '6px 8px',
     };
     setStyles(commitBtn, actionBtnSize);

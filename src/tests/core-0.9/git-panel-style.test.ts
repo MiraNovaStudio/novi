@@ -2,7 +2,7 @@
  * © 2025-2026 MiraNova Studio. All rights reserved.
  */
 
-import { GitPanel, GIT_PANEL_STAGED, GIT_PANEL_UNSTAGED } from '../../renderer/components/GitPanel';
+import { GitPanel, GIT_PANEL_STAGED, GIT_PANEL_UNSTAGED, GIT_PANEL_ACTION_MIN_WIDTH } from '../../renderer/components/GitPanel';
 import type { GitStatus } from '../../types/global';
 
 function repoStatus(branch = 'main'): GitStatus {
@@ -65,7 +65,7 @@ describe('GitPanel rounded layout', () => {
     expect((refresh!.parentElement as HTMLElement).style.flexShrink).toBe('0');
   });
 
-  it('shares the action row evenly so Commit, Push, and Pull stay the same size', async () => {
+  it('keeps Commit, Push, and Pull the same size without clipping labels', async () => {
     await new Promise((r) => setTimeout(r, 150));
     const commit = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
       b.textContent === 'Commit'
@@ -76,12 +76,17 @@ describe('GitPanel rounded layout', () => {
     const pull = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
       (b.textContent ?? '').includes('Pull')
     ) as HTMLButtonElement;
-    expect(commit.style.flex).toMatch(/^1\b/);
+    expect(GIT_PANEL_ACTION_MIN_WIDTH).toBe('72px');
+    expect(commit.style.minWidth).toBe(GIT_PANEL_ACTION_MIN_WIDTH);
+    expect(push.style.minWidth).toBe(GIT_PANEL_ACTION_MIN_WIDTH);
+    expect(pull.style.minWidth).toBe(GIT_PANEL_ACTION_MIN_WIDTH);
     expect(push.style.flex).toBe(commit.style.flex);
     expect(pull.style.flex).toBe(commit.style.flex);
-    expect(push.style.minWidth).toMatch(/^0/);
-    expect(pull.style.minWidth).toBe(push.style.minWidth);
-    expect(push.style.padding).toBe(pull.style.padding);
+    expect(push.style.overflow).toBe('visible');
+    expect(push.style.whiteSpace).toBe('nowrap');
+    expect(commit.textContent).toBe('Commit');
+    expect(push.textContent).toBe('\u2191 Push');
+    expect(pull.textContent).toBe('\u2193 Pull');
   });
 
   it('colors staged files dark green and unstaged files dark red', async () => {
