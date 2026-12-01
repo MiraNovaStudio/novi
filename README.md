@@ -139,12 +139,25 @@ Open Settings with `Ctrl+,` or **Novi → Settings**.
 | `singlefiletree` | `false` | One shared file tree vs per-tab trees |
 | `keeptabs` | `true` | Restore tabs across sessions |
 | `gitenabled` | `true` | Git status in the file tree and Git panel |
+| `gitSshKey` | empty | SSH private key for Git when `~/.ssh/config` does not set `IdentityFile` for that host |
 | `showhiddenfiles` | `false` | Show dotfiles in the file tree |
 | `linenumbers` | `true` | Editor line numbers |
 | `columnbreak` | `false` | Target column marker |
 | `keyboardShortcuts` | defaults | Per-action accelerator overrides |
 
 Settings persist in the Electron user-data directory (`settings.json`).
+
+### Git over SSH
+
+Push and pull of `git@host:path` and `ssh://` remotes use the Git and OpenSSH installed on the machine. Novi does not bundle a key.
+
+The private key is chosen in this order:
+
+1. `IdentityFile` for that host in `~/.ssh/config` (`Host` patterns apply). This overrides the setting below.
+2. **Novi → Settings → Git → SSH Key**, chosen with the file picker (`gitSshKey`).
+3. OpenSSH defaults: the ssh-agent, then the usual key files.
+
+A `Host *` block that sets `IdentityFile` counts for every host. If the key has a passphrase and is not already loaded in ssh-agent, Novi asks for it in the Git panel. On Windows the config file is `%USERPROFILE%\.ssh\config`.
 
 ---
 

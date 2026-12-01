@@ -68,6 +68,7 @@ export class SettingsTab extends Component {
   private singlefiletreeEnabled = false;
   private keeptabsEnabled = true;
   private gitenabledEnabled = true;
+  private gitSshKey = '';
   private wordWrapDefault = false;
   private columnBreakEnabled = false;
   private columnBreakValue = 90;
@@ -146,6 +147,7 @@ export class SettingsTab extends Component {
       this.singlefiletreeEnabled = !!(await window.api?.getSetting<boolean>('singlefiletree', false));
       this.keeptabsEnabled = (await window.api?.getSetting<boolean>('keeptabs', true)) !== false;
       this.gitenabledEnabled = (await window.api?.getSetting<boolean>('gitenabled', true)) !== false;
+      this.gitSshKey = (await window.api?.getSetting<string>('gitSshKey', '')) ?? '';
       this.wordWrapDefault = !!(await window.api?.getSetting<boolean>('wordwrap', false));
       this.columnBreakEnabled = !!(await window.api?.getSetting<boolean>('columnbreak', false));
       this.columnBreakValue = (await window.api?.getSetting<number>('columnbreakvalue', 90)) ?? 90;
@@ -523,6 +525,92 @@ export class SettingsTab extends Component {
         window.dispatchEvent(new CustomEvent('novi-gitenabled-changed', { detail: { enabled } }));
       },
     ));
+
+    this.contentEl.appendChild(this.createGitSshKeySelector());
+  }
+
+  private createGitSshKeySelector(): HTMLElement {
+    const container = el('div');
+    setStyles(container, {
+      marginBottom: '8px',
+      padding: '12px',
+      backgroundColor: '#252526',
+      borderRadius: '4px',
+      border: '1px solid #3e3e42',
+    });
+
+    const pathLabel = el('div', {}, 'SSH Key');
+    setStyles(pathLabel, {
+      fontSize: '12px',
+      fontWeight: '600',
+      marginBottom: '4px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    container.appendChild(pathLabel);
+
+    const hint = el('div', {}, 'Private key for Git push and pull over SSH. A Host entry in ~/.ssh/config that sets IdentityFile overrides this for that host. Leave empty to use the ssh-agent and OpenSSH defaults.');
+    setStyles(hint, {
+      fontSize: '11px',
+      color: '#999999',
+      marginBottom: '8px',
+      lineHeight: '1.4',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    container.appendChild(hint);
+
+    const inputRow = el('div');
+    setStyles(inputRow, { display: 'flex', gap: '8px', alignItems: 'center' });
+
+    const input = el('input', { type: 'text', value: this.gitSshKey, placeholder: 'No key selected' }) as HTMLInputElement;
+    setStyles(input, {
+      flex: '1',
+      padding: '6px 8px',
+      fontSize: '12px',
+      backgroundColor: '#3c3c3c',
+      color: '#cccccc',
+      border: '1px solid #555',
+      borderRadius: '3px',
+      outline: 'none',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    input.addEventListener('focus', () => { input.style.borderColor = '#007acc'; });
+    input.addEventListener('blur', () => {
+      input.style.borderColor = '#555';
+      if (input.value.trim() !== this.gitSshKey) void this.applyGitSshKey(input.value);
+    });
+
+    const browseBtn = el('button', {}, 'Browse...');
+    setStyles(browseBtn, {
+      padding: '6px 12px',
+      fontSize: '12px',
+      backgroundColor: '#0e639c',
+      color: '#ffffff',
+      border: 'none',
+      borderRadius: '3px',
+      cursor: 'pointer',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    browseBtn.addEventListener('mouseenter', () => { browseBtn.style.backgroundColor = '#1177bb'; });
+    browseBtn.addEventListener('mouseleave', () => { browseBtn.style.backgroundColor = '#0e639c'; });
+    browseBtn.addEventListener('click', async () => {
+      const path = await window.api?.browseForSshKey?.();
+      if (path) void this.applyGitSshKey(path);
+    });
+
+    inputRow.appendChild(input);
+    inputRow.appendChild(browseBtn);
+    container.appendChild(inputRow);
+    return container;
+  }
+
+  private async applyGitSshKey(path: string): Promise<void> {
+    this.gitSshKey = path.trim();
+    try {
+      await window.api?.setSetting('gitSshKey', this.gitSshKey);
+    } catch (error) {
+      console.error('[SettingsTab] Failed to save SSH key:', error);
+    }
+    this.render();
   }
 
   private renderEditorSettings(): void {

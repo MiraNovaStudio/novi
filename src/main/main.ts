@@ -7,7 +7,7 @@ import { app, BrowserWindow, ipcMain, clipboard, dialog, Menu } from 'electron';
 import { join, normalize, dirname } from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { hostname } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { readdir, stat, readFile, writeFile, mkdir, rm, rename as fsRename } from 'node:fs/promises';
 import { getSetting, setSetting } from './settings';
 import { logInfo, logError } from './logger';
@@ -1143,6 +1143,18 @@ void app.whenReady().then(() => {
     const result = await dialog.showOpenDialog(mainWindowRef, {
       properties: ['openFile'],
       filters: [{ name: 'Executables', extensions: ['exe'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+
+  ipcMain.handle('browse-for-ssh-key', async () => {
+    if (!mainWindowRef) return null;
+    const result = await dialog.showOpenDialog(mainWindowRef, {
+      title: 'Select SSH private key',
+      defaultPath: join(homedir(), '.ssh'),
+      properties: ['openFile'],
+      filters: [{ name: 'All Files', extensions: ['*'] }],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];

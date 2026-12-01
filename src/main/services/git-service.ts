@@ -3,8 +3,9 @@
  */
 
 /**
- * GitService - Main process Git operations using isomorphic-git
- * Pure JavaScript git implementation — no dependency on git CLI
+ * GitService - Main process Git operations using isomorphic-git.
+ * SSH push, pull, and fetch go through the system Git binary so OpenSSH
+ * can use the current user's agent, config, and keys.
  */
 
 import git from 'isomorphic-git';
@@ -12,9 +13,11 @@ import http from 'isomorphic-git/http/node';
 import * as fs from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
+import { getSetting } from '../settings.js';
 import { appendFile, mkdir } from 'fs/promises';
 import { Worker } from 'worker_threads';
 import { gitCredentialHelper } from './git-credential-helper.js';
+import { formatSshGitError, isSshRemoteUrl, resolveGitBinary, resolveGitSshCommand, runGit, sshHostFromRemoteUrl } from './git-ssh.js';
 
 const EMPTY_STATUS: GitStatus = { isRepo: false, branch: null, files: [], ahead: 0, behind: 0 };
 
@@ -135,28 +138,94 @@ class GitService {
     void stale.worker.terminate();
   }
 
-  /**
-   * Lightweight fetch of just the current branch's remote ref.
-   * Updates refs/remotes/origin/<branch> so ahead/behind is accurate after push/pull.
-   */
+  private async readRemote(dir: string): Promise<{ remote: string; url: string; branch: string } | null> {
+    const branch = await git.currentBranch({ fs, dir });
+    if (!branch) return null;
+    const remote = (await git.getConfig({ fs, dir, path: `branch.${branch}.remote` })) || 'origin';
+    const url = await git.getConfig({ fs, dir, path: `remote.${remote}.url` });
+    if (!url) return null;
+    return { remote, url, branch };
+  }
+
+  /** Updates refs/remotes/<remote>/<branch> so ahead/behind is accurate after push. */
   private async fetchRemoteRef(dir: string): Promise<void> {
     try {
-      const branch = await git.currentBranch({ fs, dir });
-      if (!branch) return;
-      const remote = await git.getConfig({ fs, dir, path: `branch.${branch}.remote` });
-      if (!remote) return;
+      const info = await this.readRemote(dir);
+      if (!info) return;
+      if (isSshRemoteUrl(info.url)) {
+        const gitBinary = resolveGitBinary();
+        if (!gitBinary) return;
+        await runGit({
+          dir,
+          args: ['fetch', info.remote, info.branch],
+          gitBinary,
+          sshCommand: this.sshCommandFor(info.url),
+          requestPassphrase: (prompt) => this.requestSshPassphrase(prompt),
+        });
+        return;
+      }
       await git.fetch({
         fs,
         http,
         dir,
-        remote,
-        ref: branch,
+        remote: info.remote,
+        ref: info.branch,
         singleBranch: true,
         onAuth: (url) => this.handleAuth(url, dir),
       });
     } catch {
       // Non-critical — status will just show stale ahead/behind
     }
+  }
+
+  private async requestSshPassphrase(prompt: string): Promise<string | null> {
+    try {
+      const response = await gitCredentialHelper.requestCredentials({
+        type: 'passphrase',
+        prompt,
+      });
+      if (response.cancelled || !response.password) return null;
+      return response.password;
+    } catch {
+      return null;
+    }
+  }
+
+  private sshCommandFor(url: string): string | undefined {
+    const host = sshHostFromRemoteUrl(url);
+    if (!host) return undefined;
+    const key = getSetting<string>('gitSshKey', '') ?? '';
+    let configText = '';
+    try {
+      configText = fs.readFileSync(join(homedir(), '.ssh', 'config'), 'utf8');
+    } catch {
+      configText = '';
+    }
+    return resolveGitSshCommand(host, key, configText);
+  }
+
+  private async runSshNetwork(dir: string, args: string[], operation: string, remoteUrl: string): Promise<{ success: boolean; error?: string }> {
+    const gitBinary = resolveGitBinary();
+    if (!gitBinary) {
+      const error = 'Git is not installed, so Novi cannot reach an SSH remote. Install Git and try again.';
+      await this.log(operation, error, false);
+      return { success: false, error };
+    }
+    const result = await runGit({
+      dir,
+      args,
+      gitBinary,
+      sshCommand: this.sshCommandFor(remoteUrl),
+      requestPassphrase: (prompt) => this.requestSshPassphrase(prompt),
+    });
+    if (result.timedOut || result.code !== 0) {
+      const error = formatSshGitError(result, operation);
+      console.error(`[GitService] ${operation} failed:`, error);
+      await this.log(operation, error, false);
+      return { success: false, error };
+    }
+    await this.log(operation, 'Success', true);
+    return { success: true };
   }
 
   async stageFile(cwd: string, filePath: string): Promise<boolean> {
@@ -229,6 +298,12 @@ class GitService {
   async push(cwd: string): Promise<{ success: boolean; error?: string }> {
     try {
       const root = await this.findRoot(cwd) || cwd;
+      const info = await this.readRemote(root);
+      if (info && isSshRemoteUrl(info.url)) {
+        const result = await this.runSshNetwork(root, ['push', info.remote, info.branch], 'push', info.url);
+        if (result.success) await this.fetchRemoteRef(root);
+        return result;
+      }
       await git.push({
         fs,
         http,
@@ -253,6 +328,10 @@ class GitService {
   async pull(cwd: string): Promise<{ success: boolean; error?: string }> {
     try {
       const root = await this.findRoot(cwd) || cwd;
+      const info = await this.readRemote(root);
+      if (info && isSshRemoteUrl(info.url)) {
+        return await this.runSshNetwork(root, ['pull', '--no-edit', info.remote, info.branch], 'pull', info.url);
+      }
       const name = await git.getConfig({ fs, dir: root, path: 'user.name' }) || 'Unknown';
       const email = await git.getConfig({ fs, dir: root, path: 'user.email' }) || 'unknown@unknown';
 

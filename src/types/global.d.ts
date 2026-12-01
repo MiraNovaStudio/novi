@@ -160,6 +160,7 @@ declare global {
       terminalResize: (terminalId: string, cols: number, rows: number) => Promise<{ success: boolean }>;
       terminalKill: (terminalId: string) => Promise<{ success: boolean }>;
       browseForExecutable: () => Promise<string | null>;
+      browseForSshKey: () => Promise<string | null>;
       terminalOnData: (callback: (terminalId: string, data: string) => void) => void;
       terminalRemoveDataListener: () => void;
       terminalOnPwd: (callback: (terminalId: string, pwd: string) => void) => void;

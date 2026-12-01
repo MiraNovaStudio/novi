@@ -31,6 +31,7 @@ export class GitPanel extends Component {
   private needsCredentials = false;
   private credentialInput = '';
   private credentialPrompt = '';
+  private credentialPlaceholder = 'Password or Personal Access Token';
   private changeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private changeListenerRegistered = false;
 
@@ -69,6 +70,9 @@ export class GitPanel extends Component {
     if (window.api?.gitOnCredentialRequest) {
       window.api.gitOnCredentialRequest((request: any) => {
         this.credentialPrompt = request.prompt;
+        this.credentialPlaceholder = request.type === 'passphrase'
+          ? 'SSH key passphrase'
+          : 'Password or Personal Access Token';
         this.needsCredentials = true;
         this.credentialInput = '';
         this.error = null;
@@ -297,7 +301,7 @@ export class GitPanel extends Component {
       const prompt = el('div', {}, this.credentialPrompt);
       setStyles(prompt, { fontSize: '11px', color: '#cccccc', textAlign: 'center' });
       const input = document.createElement('input');
-      input.type = 'password'; input.placeholder = 'Password or Personal Access Token';
+      input.type = 'password'; input.placeholder = this.credentialPlaceholder;
       input.value = this.credentialInput;
       setStyles(input, { width: '100%', padding: '6px 8px', backgroundColor: '#1e1e1e', color: '#cccccc', border: '1px solid #007acc', borderRadius: '3px', fontSize: '12px', fontFamily: 'inherit', outline: 'none' });
       input.addEventListener('input', () => { this.credentialInput = input.value; });

@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld('api', {
   terminalResize: (terminalId: string, cols: number, rows: number) => ipcRenderer.invoke('terminal-resize', terminalId, cols, rows),
   terminalKill: (terminalId: string) => ipcRenderer.invoke('terminal-kill', terminalId),
   browseForExecutable: () => ipcRenderer.invoke('browse-for-executable'),
+  browseForSshKey: () => ipcRenderer.invoke('browse-for-ssh-key'),
   // Terminal event listener (for receiving data from main process)
   terminalOnData: (callback: (terminalId: string, data: string) => void) => {
     // Remove ALL existing listeners first to prevent duplicates
