@@ -238,6 +238,22 @@ export class GitPanel extends Component {
     catch (_) { this.error = 'Failed to stage file'; this.render(); }
   }
 
+  private async handleStageAll(): Promise<void> {
+    if (!this._workspaceRoot || !window.api?.gitStageFile || !this.gitStatus) return;
+    const paths = this.gitStatus.files.filter((file) => !file.staged).map((file) => file.path);
+    if (paths.length === 0) return;
+    try {
+      for (const filePath of paths) {
+        const ok = await window.api.gitStageFile(this._workspaceRoot, filePath);
+        if (!ok) throw new Error('stage failed');
+      }
+      await this.refreshStatus();
+    } catch (_) {
+      this.error = 'Failed to stage files';
+      this.render();
+    }
+  }
+
   private async handleUnstageFile(filePath: string): Promise<void> {
     if (!this._workspaceRoot || !window.api?.gitUnstageFile) return;
     try { await window.api.gitUnstageFile(this._workspaceRoot, filePath); await this.refreshStatus(); }
@@ -591,7 +607,15 @@ export class GitPanel extends Component {
       this.filesListEl.appendChild(this.renderFileSection('STAGED CHANGES', stagedFiles, (f) => this.handleUnstageFile(f.path), '\u2212', 'Unstage', GIT_PANEL_STAGED));
     }
     if (unstagedFiles.length > 0) {
-      this.filesListEl.appendChild(this.renderFileSection('CHANGES', unstagedFiles, (f) => this.handleStageFile(f.path), '+', 'Stage', GIT_PANEL_UNSTAGED));
+      this.filesListEl.appendChild(this.renderFileSection(
+        'CHANGES',
+        unstagedFiles,
+        (f) => this.handleStageFile(f.path),
+        '+',
+        'Stage',
+        GIT_PANEL_UNSTAGED,
+        { label: 'Add all', title: 'Stage all changes', onClick: () => { void this.handleStageAll(); } },
+      ));
     }
     if (this.gitStatus.files.length === 0) {
       const noChanges = el('div');
@@ -914,12 +938,32 @@ export class GitPanel extends Component {
     actionLabel: string,
     actionTitle: string,
     accent: string,
+    headerAction?: { label: string; title: string; onClick: () => void },
   ): HTMLElement {
     const section = el('div');
     section.style.marginTop = '4px';
     const titleEl = el('div', {}, title);
-    setStyles(titleEl, { padding: '4px 12px', fontSize: '11px', fontWeight: '600', color: accent, letterSpacing: '0.4px' });
-    section.appendChild(titleEl);
+    setStyles(titleEl, { fontSize: '11px', fontWeight: '600', color: accent, letterSpacing: '0.4px' });
+    if (headerAction) {
+      const header = el('div');
+      setStyles(header, {
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '4px 12px', gap: '8px',
+      });
+      header.appendChild(titleEl);
+      const headerBtn = el('button', { type: 'button' }, headerAction.label);
+      headerBtn.title = headerAction.title;
+      setStyles(headerBtn, {
+        background: 'none', border: 'none', color: accent, fontSize: '11px', fontWeight: '600',
+        cursor: 'pointer', padding: '2px 4px', borderRadius: '8px', letterSpacing: '0.2px', flexShrink: '0',
+      });
+      headerBtn.addEventListener('click', (e) => { e.stopPropagation(); headerAction.onClick(); });
+      header.appendChild(headerBtn);
+      section.appendChild(header);
+    } else {
+      setStyles(titleEl, { padding: '4px 12px' });
+      section.appendChild(titleEl);
+    }
 
     for (const file of files) {
       const row = el('div');

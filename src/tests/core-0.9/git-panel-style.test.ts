@@ -136,6 +136,54 @@ describe('GitPanel rounded layout', () => {
     expect(unstagedHeader.style.color).toBe('rgb(138, 61, 61)');
   });
 
+  it('shows Add all at the top of the red changes when files are unstaged', async () => {
+    panel.destroy();
+    container.remove();
+    const gitStageFile = jest.fn().mockResolvedValue(true);
+    const mockApi = {
+      gitStartWatching: jest.fn().mockResolvedValue(undefined),
+      gitStopWatching: jest.fn().mockResolvedValue(undefined),
+      gitOnChange: jest.fn(),
+      gitRemoveChangeListener: jest.fn(),
+      gitStageFile,
+      gitManualRefresh: jest.fn(() => Promise.resolve({
+        isRepo: true,
+        branch: 'main',
+        files: [
+          { path: 'staged.ts', status: 'modified', staged: true },
+          { path: 'unstaged.ts', status: 'modified', staged: false },
+          { path: 'new.ts', status: 'untracked', staged: false },
+        ],
+        ahead: 0,
+        behind: 0,
+      } satisfies GitStatus)),
+    };
+    (window as unknown as { api: typeof mockApi }).api = mockApi;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    panel = new GitPanel({ workspaceRoot: '/repo' });
+    panel.mount(container);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const addAll = Array.from(panel.getElement().querySelectorAll('button')).find((b) => b.textContent === 'Add all');
+    expect(addAll).toBeDefined();
+    expect(addAll?.title).toBe('Stage all changes');
+    const changesHeader = Array.from(panel.getElement().querySelectorAll('div')).find((el) => el.textContent === 'CHANGES');
+    expect(changesHeader?.parentElement).toBe(addAll?.parentElement);
+    expect(addAll?.parentElement?.textContent).not.toContain('STAGED');
+
+    addAll?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gitStageFile).toHaveBeenCalledWith('/repo', 'unstaged.ts');
+    expect(gitStageFile).toHaveBeenCalledWith('/repo', 'new.ts');
+    expect(gitStageFile).not.toHaveBeenCalledWith('/repo', 'staged.ts');
+  });
+
+  it('hides Add all when every change is already staged', async () => {
+    await new Promise((r) => setTimeout(r, 150));
+    expect(Array.from(panel.getElement().querySelectorAll('button')).some((b) => b.textContent === 'Add all')).toBe(false);
+  });
+
   it('uses the same overlay scrollbar as the file tree', async () => {
     await new Promise((r) => setTimeout(r, 150));
     const scroller = panel.getElement().querySelector('.git-panel-scroll') as HTMLElement;
