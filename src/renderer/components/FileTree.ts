@@ -12,7 +12,7 @@ import { el, clearChildren, setStyles } from '../core/dom.js';
 import { appState, AppEvents } from '../core/app-state.js';
 import { bus } from '../core/event-bus.js';
 import { markReady } from '../utils/ready-events.js';
-import type { GitFileStatus } from '../../types/global';
+import type { GitFileStatus, GitStatus } from '../../types/global';
 
 // Precedence used when a path (or a directory containing it) matches more than
 // one status — the "worst" / most attention-worthy status wins.
@@ -25,6 +25,17 @@ const GIT_STATUS_COLORS: Record<GitFileStatus['status'], string> = {
   untracked: '#73c991', added: '#73c991', modified: '#e2c08d',
   deleted: '#f48771', renamed: '#4fc1ff', staged: '#73c991',
 };
+
+const GIT_TOGGLE_DEFAULT = '#cccccc';
+const GIT_TOGGLE_UNSTAGED = '#73c991';
+const GIT_TOGGLE_STAGED = '#237a46';
+
+/** Green if anything still needs staging; dark green if staged and waiting for commit. */
+export function gitToggleButtonColor(status: GitStatus | null): string {
+  if (!status?.isRepo || status.files.length === 0) return GIT_TOGGLE_DEFAULT;
+  if (status.files.some((file) => !file.staged)) return GIT_TOGGLE_UNSTAGED;
+  return GIT_TOGGLE_STAGED;
+}
 
 interface FileNode {
   name: string;
@@ -485,7 +496,7 @@ export class FileTree extends Component {
     // displayed root by App.updateFileTreeDisplayRoot) doesn't depend on
     // directory-listing visibility at all.
     if (this.config.showGitToggle && this.rootPath && this.config.onToggleGit && appState.gitStatus?.isRepo) {
-      const gitBtn = this.makeHeaderBtn('\u271a', 'Toggle Git View');
+      const gitBtn = this.makeHeaderBtn('\u271a', 'Toggle Git View', gitToggleButtonColor(appState.gitStatus));
       gitBtn.addEventListener('click', () => this.config.onToggleGit!());
       this.headerBtnsEl.appendChild(gitBtn);
     }
@@ -496,11 +507,11 @@ export class FileTree extends Component {
     }
   }
 
-  private makeHeaderBtn(text: string, title: string): HTMLButtonElement {
+  private makeHeaderBtn(text: string, title: string, color = GIT_TOGGLE_DEFAULT): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.textContent = text; btn.title = title;
     setStyles(btn, {
-      background: 'transparent', border: 'none', color: '#cccccc',
+      background: 'transparent', border: 'none', color,
       cursor: 'pointer', fontSize: '16px', padding: '2px 4px',
     });
     return btn;
