@@ -471,21 +471,19 @@ export class GitPanel extends Component {
 
     clearChildren(this.commitActionsEl);
     const commitBtn = this.makeBtn(
-      this.isCommitting ? 'Committing...' : 'Commit',
+      'Commit',
       () => this.handleCommit(),
       this.isCommitting || stagedFiles.length === 0
     );
     commitBtn.style.flex = '1';
     const pushBtn = this.makeBtn(
-      this.isPushing ? 'Pushing...' : '\u2191 Push',
+      '\u2191 Push',
       () => this.handlePush(),
-      this.isPushing || this.gitStatus.ahead === 0,
-      this.isPushing
+      this.isPushing || this.gitStatus.ahead === 0
     );
     const pullBtn = this.makeBtn(
-      this.isPulling ? 'Pulling...' : '\u2193 Pull',
+      '\u2193 Pull',
       () => this.handlePull(),
-      this.isPulling,
       this.isPulling
     );
     this.commitActionsEl.append(commitBtn, pushBtn, pullBtn);
@@ -528,6 +526,17 @@ export class GitPanel extends Component {
         fontSize: '12px', textAlign: 'center', borderRadius: '8px', boxSizing: 'border-box',
       });
       this.statusContainerEl.appendChild(msg);
+    } else if (this.isPushing || this.isPulling) {
+      const row = el('div');
+      setStyles(row, {
+        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+        width: '100%', padding: '8px 12px', boxSizing: 'border-box',
+      });
+      row.appendChild(this.makeSpinner(14));
+      const label = el('span', {}, this.isPushing ? 'Pushing...' : 'Pulling...');
+      setStyles(label, { fontSize: '12px', color: '#cccccc' });
+      row.appendChild(label);
+      this.statusContainerEl.appendChild(row);
     }
 
     clearChildren(this.filesListEl);
@@ -936,18 +945,12 @@ export class GitPanel extends Component {
     return spin;
   }
 
-  private makeBtn(text: string, handler: () => void, disabled: boolean, busy = false): HTMLElement {
-    const btn = el('button', { type: 'button' });
+  private makeBtn(text: string, handler: () => void, disabled: boolean): HTMLElement {
+    const btn = el('button', { type: 'button' }, text);
     setStyles(btn, {
       padding: '6px 14px', backgroundColor: '#0e639c', color: '#ffffff',
       border: 'none', borderRadius: '8px', fontSize: '12px', cursor: 'pointer', fontWeight: '500',
-      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px',
     });
-    if (busy) {
-      btn.appendChild(this.makeSpinner(12));
-      btn.setAttribute('aria-busy', 'true');
-    }
-    btn.appendChild(document.createTextNode(text));
     if (disabled) { setStyles(btn, { opacity: '0.5', cursor: 'not-allowed' }); btn.setAttribute('disabled', ''); }
     else { btn.addEventListener('click', handler); }
     return btn;
