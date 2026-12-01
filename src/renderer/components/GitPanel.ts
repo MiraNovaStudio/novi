@@ -528,17 +528,6 @@ export class GitPanel extends Component {
         fontSize: '12px', textAlign: 'center', borderRadius: '8px', boxSizing: 'border-box',
       });
       this.statusContainerEl.appendChild(msg);
-    } else if (this.isPushing || this.isPulling) {
-      const row = el('div');
-      setStyles(row, {
-        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
-        width: '100%', padding: '8px 12px', boxSizing: 'border-box',
-      });
-      row.appendChild(this.makeSpinner(14));
-      const label = el('span', {}, this.isPushing ? 'Pushing...' : 'Pulling...');
-      setStyles(label, { fontSize: '12px', color: '#cccccc' });
-      row.appendChild(label);
-      this.statusContainerEl.appendChild(row);
     }
 
     clearChildren(this.filesListEl);

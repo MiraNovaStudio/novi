@@ -56,7 +56,7 @@ describe('GitPanel push/pull spinner', () => {
     mockApi.gitPush.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     await new Promise((r) => setTimeout(r, 150));
     click('Push');
-    expect(panel.getElement().querySelectorAll('.git-panel-spinner').length).toBeGreaterThan(0);
+    expect(panel.getElement().querySelectorAll('.git-panel-spinner')).toHaveLength(1);
     expect(panel.getElement().textContent).toContain('Pushing...');
     finish({ success: true });
     await mockApi.gitPush.mock.results[0].value;
@@ -70,7 +70,7 @@ describe('GitPanel push/pull spinner', () => {
     mockApi.gitPull.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     await new Promise((r) => setTimeout(r, 150));
     click('Pull');
-    expect(panel.getElement().querySelectorAll('.git-panel-spinner').length).toBeGreaterThan(0);
+    expect(panel.getElement().querySelectorAll('.git-panel-spinner')).toHaveLength(1);
     expect(panel.getElement().textContent).toContain('Pulling...');
     finish({ success: true });
     await mockApi.gitPull.mock.results[0].value;
