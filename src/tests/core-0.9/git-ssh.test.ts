@@ -6,8 +6,10 @@ import { EventEmitter } from 'events';
 import { join } from 'path';
 import {
   formatSshGitError,
+  gitBinaryNearShell,
   gitNetworkEnv,
   isSshRemoteUrl,
+  isWindowsAppsGitPath,
   resolveGitBinary,
   resolveGitSshCommand,
   runGit,
@@ -111,6 +113,32 @@ describe('resolveGitBinary', () => {
 
   it('returns null when git is not installed', () => {
     expect(resolveGitBinary({ PATH: '' }, () => false)).toBeNull();
+  });
+
+  it('skips WindowsApps git stubs and uses the real install', () => {
+    const apps = join('Users', 'dev', 'AppData', 'Local', 'Microsoft', 'WindowsApps');
+    const fallback = 'C:\\Program Files\\Git\\cmd\\git.exe';
+    const found = resolveGitBinary(
+      { PATH: apps },
+      (path) => path === join(apps, 'git.exe') || path === fallback,
+      'win32',
+    );
+    expect(found).toBe(fallback);
+    expect(isWindowsAppsGitPath(join(apps, 'git.exe'))).toBe(true);
+  });
+});
+
+describe('gitBinaryNearShell', () => {
+  it('finds git.exe next to Git Bash', () => {
+    const bash = join('Git', 'bin', 'bash.exe');
+    const git = join('Git', 'bin', 'git.exe');
+    expect(gitBinaryNearShell(bash, (path) => path === git, 'win32')).toBe(git);
+  });
+
+  it('finds git.exe when the shell is Git\\git-bash.exe', () => {
+    const bash = join('C:', 'Program Files', 'Git', 'git-bash.exe');
+    const git = join('C:', 'Program Files', 'Git', 'cmd', 'git.exe');
+    expect(gitBinaryNearShell(bash, (path) => path === git, 'win32')).toBe(git);
   });
 });
 

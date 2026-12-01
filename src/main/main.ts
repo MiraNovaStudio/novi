@@ -14,7 +14,7 @@ import { logInfo, logError } from './logger';
 import { saveCrashReport, getDiagnosticsInfo, getCrashesDirectory } from './crash-reporter';
 import { saveRecoveryFiles, getRecoveryFiles, deleteRecoveryFile, clearAllRecoveryFiles, cleanupOldRecoveryFiles } from './recovery';
 import { logSuccess, logError as logFSError } from './services/fs-logger';
-import { gitService } from './services/git-service';
+import { gitService, isGitRepository } from './services/git-service';
 import { gitWatcher } from './services/git-watcher';
 import { gitCredentialHelper } from './services/git-credential-helper';
 import {
@@ -40,8 +40,13 @@ import { loadAllExtensions } from '../core/extension-loader';
 import { applyImageSaveExtension } from '../core/image/image-utils';
 import { DEBUG } from '../debug';
 import { linuxNeedsSoftwareGl } from './software-gl';
+import { pinNoviUserData } from './user-data';
 
 let mainWindowRef: BrowserWindow | null = null;
+
+// Same folder for `npm start` and the installed exe, outside the install dir,
+// so reinstall keeps settings. Must run before any getSetting / userData read.
+pinNoviUserData();
 
 // VMware/KVM guests report "No 3D enabled" and Chromium then never paints.
 // The frameless window stays show:false forever. Must run before ready.
@@ -114,6 +119,10 @@ function msysToWindows(posixPath: string): string {
 
   // Fallback: return as-is
   return posixPath;
+}
+
+function gitCwd(cwd: string): string {
+  return process.platform === 'win32' ? msysToWindows(cwd) : cwd;
 }
 
 /** App version from this project's package.json (not Electron/parent package). */
@@ -741,16 +750,21 @@ void app.whenReady().then(() => {
     // never let a statusMatrix() scan start when git support is turned off.
     if (!isGitEnabled()) return EMPTY_GIT_STATUS;
     try {
-      return await gitService.getStatus(cwd);
+      return await gitService.getStatus(gitCwd(cwd));
     } catch (error) {
       logError('Failed to get git status', error as Error);
       throw error;
     }
   });
 
+  ipcMain.handle('git-is-repository', async (_e, cwd: string) => {
+    if (!isGitEnabled() || !cwd) return false;
+    return isGitRepository(gitCwd(cwd));
+  });
+
   ipcMain.handle('git-stage-file', async (_e, cwd: string, filePath: string) => {
     try {
-      return await gitService.stageFile(cwd, filePath);
+      return await gitService.stageFile(gitCwd(cwd), filePath);
     } catch (error) {
       logError('Failed to stage file', error as Error);
       throw error;
@@ -759,7 +773,7 @@ void app.whenReady().then(() => {
 
   ipcMain.handle('git-unstage-file', async (_e, cwd: string, filePath: string) => {
     try {
-      return await gitService.unstageFile(cwd, filePath);
+      return await gitService.unstageFile(gitCwd(cwd), filePath);
     } catch (error) {
       logError('Failed to unstage file', error as Error);
       throw error;
@@ -768,7 +782,7 @@ void app.whenReady().then(() => {
 
   ipcMain.handle('git-commit', async (_e, cwd: string, message: string) => {
     try {
-      return await gitService.commit(cwd, message);
+      return await gitService.commit(gitCwd(cwd), message);
     } catch (error) {
       logError('Failed to commit', error as Error);
       throw error;
@@ -777,7 +791,7 @@ void app.whenReady().then(() => {
 
   ipcMain.handle('git-push', async (_e, cwd: string) => {
     try {
-      return await gitService.push(cwd);
+      return await gitService.push(gitCwd(cwd));
     } catch (error) {
       logError('Failed to push', error as Error);
       throw error;
@@ -786,7 +800,7 @@ void app.whenReady().then(() => {
 
   ipcMain.handle('git-pull', async (_e, cwd: string) => {
     try {
-      return await gitService.pull(cwd);
+      return await gitService.pull(gitCwd(cwd));
     } catch (error) {
       logError('Failed to pull', error as Error);
       throw error;
@@ -796,7 +810,7 @@ void app.whenReady().then(() => {
   ipcMain.handle('git-fetch', async (_e, cwd: string) => {
     try {
       if (!isGitEnabled()) return { success: false };
-      await gitService.fetch(cwd);
+      await gitService.fetch(gitCwd(cwd));
       return { success: true };
     } catch (error) {
       logError('Failed to fetch', error as Error);
@@ -806,7 +820,7 @@ void app.whenReady().then(() => {
 
   ipcMain.handle('git-get-diff', async (_e, cwd: string, filePath?: string) => {
     try {
-      return await gitService.getDiff(cwd, filePath);
+      return await gitService.getDiff(gitCwd(cwd), filePath);
     } catch (error) {
       logError('Failed to get diff', error as Error);
       throw error;
@@ -816,7 +830,7 @@ void app.whenReady().then(() => {
   ipcMain.handle('git-list-branches', async (_e, cwd: string) => {
     try {
       if (!isGitEnabled()) return { current: null, defaultBranch: null, branches: [], remotes: [] };
-      return await gitService.listBranches(cwd);
+      return await gitService.listBranches(gitCwd(cwd));
     } catch (error) {
       logError('Failed to list branches', error as Error);
       throw error;
@@ -826,7 +840,7 @@ void app.whenReady().then(() => {
   ipcMain.handle('git-checkout-branch', async (_e, cwd: string, name: string) => {
     try {
       if (!isGitEnabled()) return { success: false, error: 'Git is disabled' };
-      return await gitService.checkoutBranch(cwd, name);
+      return await gitService.checkoutBranch(gitCwd(cwd), name);
     } catch (error) {
       logError('Failed to checkout branch', error as Error);
       throw error;
@@ -836,7 +850,7 @@ void app.whenReady().then(() => {
   ipcMain.handle('git-create-branch', async (_e, cwd: string, name: string) => {
     try {
       if (!isGitEnabled()) return { success: false, error: 'Git is disabled' };
-      return await gitService.createBranch(cwd, name);
+      return await gitService.createBranch(gitCwd(cwd), name);
     } catch (error) {
       logError('Failed to create branch', error as Error);
       throw error;
@@ -847,12 +861,12 @@ void app.whenReady().then(() => {
   ipcMain.handle('git-start-watching', async (_e, repoPath: string) => {
     if (!isGitEnabled()) return;
     try {
-      const normalized = repoPath.replace(/\\/g, '/');
+      const dir = gitCwd(repoPath);
+      const normalized = dir.replace(/\\/g, '/');
       if (/^[A-Za-z]:\/?$/.test(normalized)) return; // don't watch drive root
-      // Only watch if .git is directly in this directory
-      if (!existsSync(join(repoPath, '.git'))) return;
-      await gitWatcher.watch(repoPath);
-      logInfo(`Started watching git repository: ${repoPath}`);
+      if (!isGitRepository(dir)) return;
+      await gitWatcher.watch(dir);
+      logInfo(`Started watching git repository: ${dir}`);
     } catch (error) {
       logError('Failed to start git watcher', error as Error);
       throw error;
@@ -871,7 +885,7 @@ void app.whenReady().then(() => {
 
   ipcMain.handle('git-find-root', async (_e, cwd: string) => {
     try {
-      return await gitService.findRoot(cwd);
+      return await gitService.findRoot(gitCwd(cwd));
     } catch {
       return null;
     }
@@ -880,7 +894,7 @@ void app.whenReady().then(() => {
   ipcMain.handle('git-manual-refresh', async (_e, cwd: string) => {
     try {
       if (!isGitEnabled()) return EMPTY_GIT_STATUS;
-      return await gitService.getStatus(cwd);
+      return await gitService.getStatus(gitCwd(cwd));
     } catch (error) {
       logError('Failed to manually refresh git status', error as Error);
       throw error;

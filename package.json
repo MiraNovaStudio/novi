@@ -19,8 +19,9 @@
     "fmt": "prettier --write \"src/**/*.{ts,html,css}\"",
     "fmt:check": "prettier --check \"src/**/*.{ts,html,css}\"",
     "pack:deb": "npm run clean && npm run build && npm run copy:icon && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --linux deb --publish never",
-    "pack:win": "npm run clean && npm run build && npm run copy:icon && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true electron-builder --win portable",
-    "pack:win:installer": "npm run clean && npm run build && npm run copy:icon && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true electron-builder --win nsis",
+    "pack:win": "npm run clean && npm run build && npm run copy:icon && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true electron-builder --win nsis --publish never",
+    "pack:win:installer": "npm run clean && npm run build && npm run copy:icon && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true electron-builder --win nsis --publish never",
+    "pack:win:portable": "npm run clean && npm run build && npm run copy:icon && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true electron-builder --win portable --publish never",
     "novi": "sh scripts/novi-dev.sh"
   },
   "repository": {
@@ -60,11 +61,15 @@
     "copyright": "Copyright © 2026 MiraNova Studio",
     "appId": "studio.miranova.novi",
     "directories": {
-      "buildResources": "scripts/packaging"
+      "buildResources": "scripts/packaging",
+      "output": "release"
     },
     "files": [
       "dist/**",
       "package.json"
+    ],
+    "asarUnpack": [
+      "dist/main/services/git-status-worker.js"
     ],
     "extraResources": [
       {
@@ -97,10 +102,10 @@
       "icon": "scripts/packaging/icon.ico",
       "executableName": "NoviEditor",
       "signAndEditExecutable": false,
-      "compression": "store",
+      "compression": "normal",
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -110,6 +115,9 @@
     "afterPack": "./scripts/after-pack.js",
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
+      "unicode": true,
+      "runAfterFinish": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
@@ -118,7 +126,9 @@
       "installerHeaderIcon": "scripts/packaging/icon.ico",
       "shortcutName": "Novi",
       "uninstallDisplayName": "Novi",
-      "allowElevation": true
+      "allowElevation": true,
+      "deleteAppDataOnUninstall": false,
+      "include": "installer.nsh"
     }
   },
   "dependencies": {

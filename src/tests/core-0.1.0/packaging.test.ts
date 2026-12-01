@@ -59,15 +59,13 @@ describe('Windows Packaging Configuration', () => {
       expect(packageJson.build?.win).toBeInstanceOf(Object);
     });
 
-    it('should have Windows portable target configured', () => {
+    it('should have Windows NSIS target configured', () => {
       expect(packageJson.build?.win?.target).toBeDefined();
       expect(Array.isArray(packageJson.build?.win?.target)).toBe(true);
 
-      const portableTarget = packageJson.build?.win?.target?.find(
-        (t) => t?.target === 'portable'
-      );
-      expect(portableTarget).toBeDefined();
-      expect(portableTarget?.arch).toContain('x64');
+      const nsisTarget = packageJson.build?.win?.target?.find((t) => t?.target === 'nsis');
+      expect(nsisTarget).toBeDefined();
+      expect(nsisTarget?.arch).toContain('x64');
     });
 
     it('should have signAndEditExecutable set to false', () => {
@@ -86,16 +84,22 @@ describe('Windows Packaging Configuration', () => {
   });
 
   describe('Packaging Scripts', () => {
-    it('should have pack:win script for portable build', () => {
+    it('should have pack:win script for NSIS installer', () => {
       expect(packageJson.scripts?.['pack:win']).toBeDefined();
       expect(packageJson.scripts?.['pack:win']).toContain('electron-builder');
-      expect(packageJson.scripts?.['pack:win']).toContain('--win portable');
+      expect(packageJson.scripts?.['pack:win']).toContain('--win nsis');
     });
 
     it('should have pack:win:installer script for NSIS installer', () => {
       expect(packageJson.scripts?.['pack:win:installer']).toBeDefined();
       expect(packageJson.scripts?.['pack:win:installer']).toContain('electron-builder');
       expect(packageJson.scripts?.['pack:win:installer']).toContain('--win nsis');
+    });
+
+    it('should have pack:win:portable script for portable EXE', () => {
+      expect(packageJson.scripts?.['pack:win:portable']).toBeDefined();
+      expect(packageJson.scripts?.['pack:win:portable']).toContain('electron-builder');
+      expect(packageJson.scripts?.['pack:win:portable']).toContain('--win portable');
     });
 
     it('should build before packaging in pack scripts', () => {

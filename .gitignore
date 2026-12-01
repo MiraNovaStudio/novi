@@ -6,6 +6,7 @@ msys2/
 
 # Build output
 dist/
+release/
 out/
 temp/
 tmp/

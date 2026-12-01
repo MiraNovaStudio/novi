@@ -2,13 +2,14 @@
  * © 2025-2026 MiraNova Studio. All rights reserved.
  */
 
-import { FileTree, gitToggleButtonColor } from '../../renderer/components/FileTree';
+import { FileTree, gitToggleButtonColor, shouldShowGitToggleButton } from '../../renderer/components/FileTree';
 import { appState } from '../../renderer/core/app-state';
 import type { DirectoryEntry, GitStatus } from '../../types/global';
 
 const ROOT = '/repo';
 const mockApi = {
   readDirectory: jest.fn<Promise<DirectoryEntry[]>, [string]>(),
+  gitIsRepository: jest.fn<Promise<boolean>, [string]>(),
 };
 
 function flush(): Promise<void> {
@@ -48,6 +49,37 @@ describe('gitToggleButtonColor', () => {
   });
 });
 
+describe('shouldShowGitToggleButton', () => {
+  it('shows the + while git status is still loading', () => {
+    expect(shouldShowGitToggleButton(true, '/repo', null)).toBe(true);
+  });
+
+  it('shows the + in a confirmed repository', () => {
+    expect(shouldShowGitToggleButton(true, '/repo', status([]))).toBe(true);
+  });
+
+  it('hides the + when status says this folder is not a repository', () => {
+    expect(shouldShowGitToggleButton(true, '/home', {
+      isRepo: false, branch: null, files: [], ahead: 0, behind: 0,
+    })).toBe(false);
+  });
+
+  it('hides the + when git support is off or there is no tree root', () => {
+    expect(shouldShowGitToggleButton(false, '/repo', status([]))).toBe(false);
+    expect(shouldShowGitToggleButton(true, null, status([]))).toBe(false);
+  });
+
+  it('shows the + when .git is present even if status said it was not a repo', () => {
+    expect(shouldShowGitToggleButton(true, '/repo', {
+      isRepo: false, branch: null, files: [], ahead: 0, behind: 0,
+    }, true)).toBe(true);
+  });
+
+  it('hides the + when the .git probe says the folder is not a repo', () => {
+    expect(shouldShowGitToggleButton(true, '/repo', status([]), false)).toBe(false);
+  });
+});
+
 describe('FileTree git toggle color', () => {
   let container: HTMLDivElement;
   let fileTree: FileTree;
@@ -57,6 +89,8 @@ describe('FileTree git toggle color', () => {
     document.body.appendChild(container);
     (window as unknown as { api: typeof mockApi }).api = mockApi;
     mockApi.readDirectory.mockResolvedValue([]);
+    mockApi.gitIsRepository.mockReset();
+    mockApi.gitIsRepository.mockResolvedValue(true);
     appState.gitStatus = null;
   });
 
@@ -77,6 +111,21 @@ describe('FileTree git toggle color', () => {
     await flush();
   }
 
+  it('keeps the + while git status has not arrived yet', async () => {
+    await mount();
+    expect(gitBtn(container)).toBeDefined();
+    expect(gitBtn(container)?.textContent).toBe('\u271a');
+  });
+
+  it('hides the + when the displayed folder is not a repository', async () => {
+    mockApi.gitIsRepository.mockResolvedValue(false);
+    await mount();
+    appState.gitStatus = { isRepo: false, branch: null, files: [], ahead: 0, behind: 0 };
+    await flush();
+    await flush();
+    expect(gitBtn(container)).toBeUndefined();
+  });
+
   it('colors the + green when the repo has unstaged files', async () => {
     await mount();
     appState.gitStatus = status([{ path: 'new.ts', status: 'untracked', staged: false }]);
@@ -96,6 +145,15 @@ describe('FileTree git toggle color', () => {
     appState.gitStatus = status([]);
     await flush();
     expect(gitBtn(container)?.style.color).toBe('rgb(204, 204, 204)');
+  });
+
+  it('keeps the + when .git exists even if status said it was not a repo', async () => {
+    mockApi.gitIsRepository.mockResolvedValue(true);
+    await mount();
+    appState.gitStatus = { isRepo: false, branch: null, files: [], ahead: 0, behind: 0 };
+    await flush();
+    await flush();
+    expect(gitBtn(container)).toBeDefined();
   });
 
   it('shows the branch name in the footer without an ahead/behind count', async () => {

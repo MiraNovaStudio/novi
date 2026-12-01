@@ -3,7 +3,7 @@
  */
 
 import { join } from 'path';
-import { isGitRepository } from '../../main/services/git-service';
+import { isGitRepository, normalizeGitCwd } from '../../main/services/git-service';
 
 describe('isGitRepository', () => {
   it('is a repository when .git/HEAD exists, even with a clean working tree', () => {
@@ -22,5 +22,17 @@ describe('isGitRepository', () => {
   it('is not a repository when .git exists without HEAD', () => {
     const exists = (path: string) => path.replace(/\\/g, '/').endsWith('/.git');
     expect(isGitRepository('/tmp/not-a-repo', exists)).toBe(false);
+  });
+});
+
+describe('normalizeGitCwd', () => {
+  it('converts Git Bash drive paths on Windows', () => {
+    expect(normalizeGitCwd('/c/Users/Aeonath/work/novi', 'win32')).toBe('C:\\Users\\Aeonath\\work\\novi');
+    expect(normalizeGitCwd('/c/', 'win32')).toBe('C:\\');
+    expect(normalizeGitCwd('C:\\Users\\Aeonath\\work\\novi', 'win32')).toBe('C:\\Users\\Aeonath\\work\\novi');
+  });
+
+  it('leaves POSIX paths alone on Linux', () => {
+    expect(normalizeGitCwd('/home/aeonath/work/novi', 'linux')).toBe('/home/aeonath/work/novi');
   });
 });

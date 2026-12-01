@@ -1,9 +1,10 @@
 #!/bin/bash
 # Cross-platform build script for Novi
 # Usage: ./buildit.sh <target>
-#   ./buildit.sh deb      - build Debian package (Linux)
-#   ./buildit.sh win      - build Windows portable EXE
-#   ./buildit.sh installer - build Windows NSIS installer
+#   ./buildit.sh deb        - build Debian package (Linux)
+#   ./buildit.sh win        - build Windows NSIS installer
+#   ./buildit.sh installer  - build Windows NSIS installer (same as win)
+#   ./buildit.sh portable   - build Windows portable EXE
 
 set -e
 
@@ -12,8 +13,9 @@ print_usage() {
     echo ""
     echo "Targets:"
     echo "  deb       - Build Debian package (Linux)"
-    echo "  win       - Build Windows portable EXE"
-    echo "  installer - Build Windows NSIS installer"
+    echo "  win       - Build Windows NSIS installer"
+    echo "  installer - Build Windows NSIS installer (same as win)"
+    echo "  portable  - Build Windows portable EXE"
 }
 
 if [ -z "$1" ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
@@ -34,20 +36,24 @@ npm run copy:icon
 
 export CSC_IDENTITY_AUTO_DISCOVERY=false
 
+pack_win_nsis() {
+    echo "Building Windows NSIS installer..."
+    export ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true
+    npx electron-builder --win nsis --publish never
+}
+
 case "$TARGET" in
     deb)
         echo "Building Debian package (gzip — fpm prints nothing until it finishes)..."
         npx electron-builder --linux deb --publish never
         ;;
-    win)
+    win|installer)
+        pack_win_nsis
+        ;;
+    portable)
         echo "Building Windows portable..."
         export ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true
-        npx electron-builder --win portable
-        ;;
-    installer)
-        echo "Building Windows NSIS installer..."
-        export ELECTRON_BUILDER_NSIS_SKIP_SIGNING=true
-        npx electron-builder --win nsis
+        npx electron-builder --win portable --publish never
         ;;
     *)
         echo "Unknown target: $TARGET"
@@ -57,4 +63,4 @@ case "$TARGET" in
         ;;
 esac
 
-echo "Packaging complete! Check dist/ for output."
+echo "Packaging complete! Check release/ for output."

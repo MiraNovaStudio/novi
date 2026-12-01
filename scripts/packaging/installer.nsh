@@ -5,7 +5,20 @@
 ; the installer never fails to overwrite (or the uninstaller to remove) files
 ; that are locked by a running instance.
 
+; Must run before MUI_PAGE_INSTFILES so the copy/extract page uses a continuous
+; bar. The default NSIS "classic" bar is segmented and jumps in chunks, which
+; looks stuck during 7-Zip extract of the app archive.
+!macro customHeader
+  !ifndef MUI_INSTFILESPAGE_PROGRESSBAR
+    !define MUI_INSTFILESPAGE_PROGRESSBAR "smooth"
+  !endif
+  !ifndef MUI_UNINSTFILESPAGE_PROGRESSBAR
+    !define MUI_UNINSTFILESPAGE_PROGRESSBAR "smooth"
+  !endif
+!macroend
+
 !macro customInit
+  SetDetailsPrint both
   nsExec::Exec 'taskkill /F /IM NoviEditor.exe'
 !macroend
 
@@ -26,6 +39,8 @@
 ; per-machine=false / unelevated, so it has no rights to write HKLM's
 ; Environment key — a prior version targeted 'Machine' and silently failed.
 !macro customInstall
+  SetDetailsPrint both
+  DetailPrint "Installing the novi command..."
   FileOpen $0 "$INSTDIR\novi.cmd" w
   FileWrite $0 "@echo off$\r$\n"
   FileWrite $0 '"%~dp0NoviEditor.exe" --novi-cli %*$\r$\n'
@@ -45,13 +60,15 @@
   FileWrite $0 "$$parts += $$dir$\r$\n"
   FileWrite $0 "[Environment]::SetEnvironmentVariable('Path', ($$parts -join ';'), 'User')$\r$\n"
   FileClose $0
-  nsExec::Exec 'powershell -NoProfile -ExecutionPolicy Bypass -File "$TEMP\novi-path-add.ps1"'
+  DetailPrint "Updating user PATH..."
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$TEMP\novi-path-add.ps1"'
   Delete "$TEMP\novi-path-add.ps1"
 !macroend
 
 ; Removes the install dir from the current user's PATH. novi.cmd itself is
 ; already gone by this point — the uninstaller RMDir /r's $INSTDIR before
-; customUnInstall runs.
+; customUnInstall runs. Do not delete %APPDATA%\Novi — settings, SSH
+; passphrase, and workspace live there and must survive reinstall.
 !macro customUnInstall
   FileOpen $0 "$TEMP\novi-path-remove.ps1" w
   FileWrite $0 "$$dir = $\"$INSTDIR$\".TrimEnd('\')$\r$\n"

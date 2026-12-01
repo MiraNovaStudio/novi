@@ -37,6 +37,23 @@ export function gitToggleButtonColor(status: GitStatus | null): string {
   return GIT_TOGGLE_STAGED;
 }
 
+/**
+ * Hide the + only after status has confirmed this folder is not a repo.
+ * `gitStatus === null` means still loading (or a root change just cleared
+ * the previous tree) — keep the button so it does not vanish on `cd`.
+ */
+export function shouldShowGitToggleButton(
+  showGitToggle: boolean,
+  rootPath: string | null | undefined,
+  gitStatus: GitStatus | null,
+  gitDirPresent?: boolean | null,
+): boolean {
+  if (!showGitToggle || !rootPath) return false;
+  if (gitDirPresent === true) return true;
+  if (gitDirPresent === false) return false;
+  return gitStatus?.isRepo !== false;
+}
+
 interface FileNode {
   name: string;
   path: string;
@@ -100,6 +117,8 @@ export class FileTree extends Component {
   // Git status coloring — rebuilt from appState.gitStatus each render()
   private gitFileStatus = new Map<string, GitFileStatus['status']>();
   private gitDirStatus = new Map<string, GitFileStatus['status']>();
+  /** Cheap `.git` probe, independent of a full status scan. null = not checked yet. */
+  private gitDirPresent: boolean | null = null;
 
   constructor(config: FileTreeConfig = {}) {
     super('div');
@@ -121,11 +140,12 @@ export class FileTree extends Component {
     this.titleEl = el('span', {}, 'FILES');
     setStyles(this.titleEl, {
       fontSize: '13px', fontWeight: 'bold', letterSpacing: '0.5px', color: '#cccccc',
+      flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
     });
     if (this.config.isTerminalTree) this.titleEl.style.color = '#4ec9b0';
 
     this.headerBtnsEl = el('div');
-    setStyles(this.headerBtnsEl, { display: 'flex', gap: '4px' });
+    setStyles(this.headerBtnsEl, { display: 'flex', gap: '4px', flexShrink: '0' });
 
     this.headerEl = el('div', {}, this.titleEl, this.headerBtnsEl);
     setStyles(this.headerEl, {
@@ -207,6 +227,7 @@ export class FileTree extends Component {
       void this.loadUserHome();
     }
     this.config.onRootChange?.(this.rootPath);
+    this.refreshGitDirPresence();
 
     // File watcher
     this.setupFileWatcher();
@@ -266,10 +287,12 @@ export class FileTree extends Component {
     }
     if (path !== this.rootPath) {
       this.rootPath = path;
+      this.gitDirPresent = null;
       this.expandedDirs.clear(); // Old expanded paths are stale for the new root
       this.loadDirectory(path);
       this.setupFileWatcher(); // Restart watcher for the new root
       this.config.onRootChange?.(this.rootPath);
+      this.refreshGitDirPresence();
     }
   }
 
@@ -283,10 +306,12 @@ export class FileTree extends Component {
       if (this.rootPath && this.rootPath !== home) return;
       if (this.rootPath === home) return;
       this.rootPath = home;
+      this.gitDirPresent = null;
       await this.loadDirectory(home);
       this.setupFileWatcher();
       this.config.onDirectoryOpen?.(home);
       this.config.onRootChange?.(home);
+      this.refreshGitDirPresence();
     } catch (err) {
       console.error('[FileTree] Failed to load user home:', err);
     }
@@ -298,10 +323,12 @@ export class FileTree extends Component {
       const dirPath = await window.api.selectDirectory();
       if (!dirPath) return;
       this.rootPath = dirPath;
+      this.gitDirPresent = null;
       await this.loadDirectory(dirPath);
       this.setupFileWatcher(); // Restart watcher for the new root
       this.config.onDirectoryOpen?.(dirPath);
       this.config.onRootChange?.(dirPath);
+      this.refreshGitDirPresence();
     } catch (err) {
       console.error('[FileTree] Failed to open directory:', err);
     }
@@ -358,11 +385,13 @@ export class FileTree extends Component {
   private async loadDirectoryProgrammatically(dirPath: string): Promise<void> {
     try {
       this.rootPath = dirPath;
+      this.gitDirPresent = null;
       this.expandedDirs.clear();
       await this.loadDirectory(dirPath);
       this.setupFileWatcher();
       this.config.onDirectoryOpen?.(dirPath);
       this.config.onRootChange?.(dirPath);
+      this.refreshGitDirPresence();
     } catch (err) {
       console.error('[FileTree] Failed to load directory programmatically:', dirPath, err);
     }
@@ -371,6 +400,7 @@ export class FileTree extends Component {
   private reset(): void {
     this.stopFileWatcher();
     this.rootPath = null;
+    this.gitDirPresent = null;
     this.tree = [];
     this.expandedDirs.clear();
     this.hideContextMenu();
@@ -496,7 +526,7 @@ export class FileTree extends Component {
     // actually a repo. appState.gitStatus.isRepo (kept in sync with the
     // displayed root by App.updateFileTreeDisplayRoot) doesn't depend on
     // directory-listing visibility at all.
-    if (this.config.showGitToggle && this.rootPath && this.config.onToggleGit && appState.gitStatus?.isRepo) {
+    if (shouldShowGitToggleButton(!!this.config.showGitToggle, this.rootPath, appState.gitStatus, this.gitDirPresent) && this.config.onToggleGit) {
       const gitBtn = this.makeHeaderBtn('\u271a', 'Toggle Git View', gitToggleButtonColor(appState.gitStatus));
       gitBtn.addEventListener('click', () => this.config.onToggleGit!());
       this.headerBtnsEl.appendChild(gitBtn);
@@ -508,12 +538,32 @@ export class FileTree extends Component {
     }
   }
 
+  private refreshGitDirPresence(): void {
+    const root = this.rootPath;
+    if (!root || !window.api?.gitIsRepository) {
+      this.gitDirPresent = null;
+      return;
+    }
+    void Promise.resolve(window.api.gitIsRepository(root)).then((present) => {
+      if (this.rootPath !== root) return;
+      if (typeof present !== 'boolean') return;
+      if (this.gitDirPresent === present) return;
+      this.gitDirPresent = present;
+      this.renderHeader();
+    }).catch(() => {
+      if (this.rootPath !== root) return;
+      this.gitDirPresent = null;
+    });
+  }
+
   private makeHeaderBtn(text: string, title: string, color = GIT_TOGGLE_DEFAULT): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.textContent = text; btn.title = title;
     setStyles(btn, {
       background: 'transparent', border: 'none', color,
-      cursor: 'pointer', fontSize: '16px', padding: '2px 4px',
+      cursor: 'pointer', fontSize: '18px', fontWeight: '700',
+      fontFamily: "'Segoe UI', 'Segoe UI Symbol', sans-serif",
+      padding: '2px 4px', lineHeight: '1', flexShrink: '0',
     });
     return btn;
   }

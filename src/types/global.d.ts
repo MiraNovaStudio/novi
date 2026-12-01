@@ -133,6 +133,7 @@ declare global {
       renameFile: (oldPath: string, newPath: string) => Promise<{ success: boolean; oldPath: string; newPath: string }>;
       deleteFile: (filePath: string, isDirectory: boolean) => Promise<{ success: boolean; path: string }>;
       gitGetStatus: (cwd: string) => Promise<GitStatus>;
+      gitIsRepository: (cwd: string) => Promise<boolean>;
       gitStageFile: (cwd: string, filePath: string) => Promise<boolean>;
       gitUnstageFile: (cwd: string, filePath: string) => Promise<boolean>;
       gitCommit: (cwd: string, message: string) => Promise<GitOperationResult>;

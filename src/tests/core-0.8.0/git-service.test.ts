@@ -25,6 +25,7 @@ const mockWorkerInstances: EventEmitter[] = [];
 jest.mock('../../main/services/git-ssh', () => ({
   isSshRemoteUrl: jest.fn(() => false),
   resolveGitBinary: jest.fn(() => null),
+  gitBinaryNearShell: jest.fn(() => null),
   resolveGitSshCommand: jest.fn(),
   runGit: jest.fn(),
   formatSshGitError: jest.fn(),

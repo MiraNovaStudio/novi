@@ -294,9 +294,12 @@ npm run test:coverage
 ## Packaging
 
 ```bash
-npm run pack:win              # portable Windows EXE
-npm run pack:win:installer    # Windows NSIS installer (adds `novi` to PATH)
+npm run pack:win              # Windows NSIS installer (adds `novi` to PATH)
+npm run pack:win:installer    # same as pack:win
+npm run pack:win:portable     # portable Windows EXE
 npm run pack:deb              # Linux .deb
+./buildit.sh installer        # same NSIS installer (also: ./buildit.sh win)
+./buildit.sh portable         # portable Windows EXE
 ```
 
 electron-builder reads the `build` field in `package.json`. Installer resources live in `scripts/packaging/`. Output goes to `release/`.

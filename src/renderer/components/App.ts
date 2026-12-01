@@ -303,11 +303,8 @@ export class App extends Component {
         if (!this.gitEnabled || !gitRoot || !window.api?.gitGetStatus) return;
         try {
           const status = await window.api.gitGetStatus(gitRoot);
-          if (status.isRepo) appState.gitStatus = status;
-          else {
-            appState.gitStatus = null;
-            this.hideGitPanel();
-          }
+          appState.gitStatus = status;
+          if (!status.isRepo) this.hideGitPanel();
         } catch (error) {
           console.error('[App] Failed to refresh git status:', error);
         }
@@ -1157,11 +1154,9 @@ export class App extends Component {
         if (effectiveGitRoot && window.api?.gitGetStatus) {
           window.api.gitGetStatus(effectiveGitRoot).then((status) => {
             if (this.lastGitRoot !== effectiveGitRoot) return; // superseded by a newer root change
-            appState.gitStatus = status.isRepo ? status : null;
+            appState.gitStatus = status;
             if (!status.isRepo) this.hideGitPanel();
           }).catch(() => {});
-        } else {
-          this.hideGitPanel();
         }
       }
       this.gitPanel.workspaceRoot = effectiveGitRoot;
@@ -1510,12 +1505,9 @@ export class App extends Component {
       if (this.gitEnabled && window.api?.gitGetStatus) {
         try {
           const status = await window.api.gitGetStatus(dirPath);
-          if (status.isRepo) appState.gitStatus = status;
-          else {
-            appState.gitStatus = null;
-            this.hideGitPanel();
-          }
-        } catch { appState.gitStatus = null; }
+          appState.gitStatus = status;
+          if (!status.isRepo) this.hideGitPanel();
+        } catch { /* keep the last status so the + does not vanish */ }
       }
     }
   }

@@ -11,13 +11,13 @@
 import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
 import * as fs from 'fs';
-import { join } from 'path';
+import { join, sep } from 'path';
 import { homedir } from 'os';
 import { getSetting } from '../settings.js';
 import { appendFile, mkdir } from 'fs/promises';
 import { Worker } from 'worker_threads';
 import { gitCredentialHelper } from './git-credential-helper.js';
-import { formatSshGitError, isSshRemoteUrl, resolveGitBinary, resolveGitSshCommand, runGit, sshHostFromRemoteUrl } from './git-ssh.js';
+import { formatSshGitError, gitBinaryNearShell, isSshRemoteUrl, resolveGitBinary, resolveGitSshCommand, runGit, sshHostFromRemoteUrl } from './git-ssh.js';
 import { cacheGitSshPassword, createPassphraseRequester, getGitSshPassword, rejectGitSshPassword } from './git-ssh-secret.js';
 import {
   GIT_BRANCH_CURRENT_ARGS,
@@ -39,9 +39,33 @@ const EMPTY_STATUS: GitStatus = { isRepo: false, branch: null, files: [], ahead:
 /** `.git` is present; status files may be empty (clean tree) or unknown after a cancelled scan. */
 const KNOWN_REPO: GitStatus = { isRepo: true, branch: null, files: [], ahead: 0, behind: 0 };
 
+/** worker_threads cannot load a script from inside app.asar. */
+export function resolveGitStatusWorkerPath(
+  scriptDir: string = __dirname,
+  exists: (path: string) => boolean = fs.existsSync,
+): string {
+  const direct = join(scriptDir, 'git-status-worker.js');
+  const marker = `${sep}app.asar${sep}`;
+  if (!direct.includes(marker)) return direct;
+  const unpacked = direct.replace(marker, `${sep}app.asar.unpacked${sep}`);
+  return exists(unpacked) ? unpacked : direct;
+}
+
+/** Convert Git Bash `/c/Users/...` paths so `existsSync` sees a real Windows folder. */
+export function normalizeGitCwd(dir: string, platform: NodeJS.Platform = process.platform): string {
+  if (!dir || platform !== 'win32') return dir;
+  if (/^[A-Za-z]:/.test(dir) || dir.startsWith('\\\\')) return dir.replace(/\//g, '\\');
+  const withRest = dir.match(/^\/([a-zA-Z])\/(.*)$/);
+  if (withRest) return `${withRest[1].toUpperCase()}:\\${withRest[2].replace(/\//g, '\\')}`;
+  const driveOnly = dir.match(/^\/([a-zA-Z])\/?$/);
+  if (driveOnly) return `${driveOnly[1].toUpperCase()}:\\`;
+  return dir;
+}
+
 /** True when dir is a git work tree: `.git` exists and contains HEAD (or `.git` is a worktree pointer file). */
 export function isGitRepository(dir: string, exists: (path: string) => boolean = fs.existsSync): boolean {
-  const gitDir = join(dir, '.git');
+  const root = normalizeGitCwd(dir);
+  const gitDir = join(root, '.git');
   if (!exists(gitDir)) return false;
   if (exists(join(gitDir, 'HEAD'))) return true;
   try {
@@ -124,6 +148,7 @@ class GitService {
    * another process. A request for a different directory waits, then runs.
    */
   async getStatus(cwd: string): Promise<GitStatus> {
+    cwd = normalizeGitCwd(cwd);
     // Only operate if .git is directly in the cwd — never walk parents
     if (!isGitRepository(cwd)) {
       return EMPTY_STATUS;
@@ -153,7 +178,7 @@ class GitService {
   private computeStatus(cwd: string): Promise<GitStatus> {
     this.cancelActiveStatus();
 
-    const gitBinary = resolveGitBinary();
+    const gitBinary = this.findGitBinary();
     if (gitBinary) {
       return runGit({ dir: cwd, args: GIT_STATUS_ARGS, gitBinary }).then((result) => {
         if (result.code === 0) {
@@ -167,7 +192,15 @@ class GitService {
     }
 
     return new Promise<GitStatus>((resolve) => {
-      const worker = new Worker(join(__dirname, 'git-status-worker.js'), { workerData: { cwd } });
+      let worker: Worker;
+      try {
+        worker = new Worker(resolveGitStatusWorkerPath(), { workerData: { cwd } });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        void this.log('getStatus', `Worker failed: ${message}`, false);
+        resolve(KNOWN_REPO);
+        return;
+      }
 
       const settle = (status: GitStatus) => {
         if (this.activeStatusRequest?.worker === worker) this.activeStatusRequest = null;
@@ -231,7 +264,7 @@ class GitService {
       const info = await this.readRemote(dir);
       if (!info) return;
       if (isSshRemoteUrl(info.url)) {
-        const gitBinary = resolveGitBinary();
+        const gitBinary = this.findGitBinary();
         if (!gitBinary) return;
         await runGit({
           dir,
@@ -269,6 +302,13 @@ class GitService {
     }
   }
 
+  private findGitBinary(): string | null {
+    const found = resolveGitBinary();
+    if (found) return found;
+    const shellPath = getSetting<string>('shellPath', '') || '';
+    return gitBinaryNearShell(shellPath);
+  }
+
   private sshCommandFor(url: string): string | undefined {
     const host = sshHostFromRemoteUrl(url);
     if (!host) return undefined;
@@ -283,7 +323,7 @@ class GitService {
   }
 
   private async runSshNetwork(dir: string, args: string[], operation: string, remoteUrl: string): Promise<{ success: boolean; error?: string; output?: string }> {
-    const gitBinary = resolveGitBinary();
+    const gitBinary = this.findGitBinary();
     if (!gitBinary) {
       const error = 'Git is not installed, so Novi cannot reach an SSH remote. Install Git and try again.';
       await this.log(operation, error, false);
@@ -318,7 +358,7 @@ class GitService {
         console.log(`[GitService] Staging file: ${filePath} in ${root}`);
       }
 
-      const gitBinary = resolveGitBinary();
+      const gitBinary = this.findGitBinary();
       const fullPath = join(root, filePath);
       if (gitBinary) {
         const args = fs.existsSync(fullPath) ? ['add', '--', filePath] : ['rm', '--cached', '--', filePath];
@@ -347,7 +387,7 @@ class GitService {
         console.log(`[GitService] Unstaging file: ${filePath} in ${root}`);
       }
 
-      const gitBinary = resolveGitBinary();
+      const gitBinary = this.findGitBinary();
       if (gitBinary) {
         const result = await runGit({ dir: root, args: ['reset', '-q', '--', filePath], gitBinary });
         if (result.code !== 0) throw new Error(result.stderr || result.stdout || 'git reset failed');
@@ -368,7 +408,7 @@ class GitService {
   async commit(cwd: string, message: string): Promise<{ success: boolean; error?: string }> {
     try {
       const root = await this.findRoot(cwd) || cwd;
-      const gitBinary = resolveGitBinary();
+      const gitBinary = this.findGitBinary();
       if (gitBinary) {
         const result = await runGit({
           dir: root,
@@ -472,7 +512,7 @@ class GitService {
     const empty: GitBranchList = { current: null, defaultBranch: null, branches: [], remotes: [] };
     const root = await this.findRoot(cwd) || cwd;
     if (!isGitRepository(root)) return empty;
-    const gitBinary = resolveGitBinary();
+    const gitBinary = this.findGitBinary();
     if (!gitBinary) return empty;
 
     const [listed, remoteListed, currentResult, defResult] = await Promise.all([
@@ -500,7 +540,7 @@ class GitService {
     }
     const root = await this.findRoot(cwd) || cwd;
     if (!isGitRepository(root)) return { success: false, error: 'Not a Git repository' };
-    const gitBinary = resolveGitBinary();
+    const gitBinary = this.findGitBinary();
     if (!gitBinary) return { success: false, error: 'Git is not installed.' };
 
     const listed = await runGit({ dir: root, args: GIT_BRANCH_LIST_ARGS, gitBinary });
@@ -540,7 +580,7 @@ class GitService {
     }
     const root = await this.findRoot(cwd) || cwd;
     if (!isGitRepository(root)) return { success: false, error: 'Not a Git repository' };
-    const gitBinary = resolveGitBinary();
+    const gitBinary = this.findGitBinary();
     if (!gitBinary) {
       return { success: false, error: 'Git is not installed.' };
     }

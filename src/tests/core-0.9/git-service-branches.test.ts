@@ -21,6 +21,7 @@ jest.mock('isomorphic-git', () => ({ __esModule: true, default: mockGit }));
 const mockSsh = {
   isSshRemoteUrl: jest.fn(() => false),
   resolveGitBinary: jest.fn((): string | null => '/usr/bin/git'),
+  gitBinaryNearShell: jest.fn((): string | null => null),
   resolveGitSshCommand: jest.fn(),
   sshHostFromRemoteUrl: jest.fn(),
   runGit: jest.fn(),

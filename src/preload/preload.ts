@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('api', {
   deleteFile: (filePath: string, isDirectory: boolean) => ipcRenderer.invoke('delete-file', filePath, isDirectory),
   // Git operations
   gitGetStatus: (cwd: string) => ipcRenderer.invoke('git-get-status', cwd),
+  gitIsRepository: (cwd: string) => ipcRenderer.invoke('git-is-repository', cwd),
   gitStageFile: (cwd: string, filePath: string) => ipcRenderer.invoke('git-stage-file', cwd, filePath),
   gitUnstageFile: (cwd: string, filePath: string) => ipcRenderer.invoke('git-unstage-file', cwd, filePath),
   gitCommit: (cwd: string, message: string) => ipcRenderer.invoke('git-commit', cwd, message),

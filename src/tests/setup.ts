@@ -9,12 +9,13 @@ import { tmpdir } from 'node:os';
 jest.mock('electron', () => ({
   app: {
     getPath: jest.fn((name: string): string => {
-      if (name === 'userData') {
+      if (name === 'userData' || name === 'appData') {
         // Use a temporary directory for tests
         return tmpdir();
       }
       return '/tmp';
     }),
+    setPath: jest.fn(),
   },
   safeStorage: {
     isEncryptionAvailable: jest.fn(() => false),

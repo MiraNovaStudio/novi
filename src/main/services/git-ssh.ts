@@ -11,7 +11,7 @@
 
 import { spawn, type SpawnOptions } from 'child_process';
 import { existsSync } from 'fs';
-import { delimiter, join } from 'path';
+import { delimiter, dirname, join } from 'path';
 
 const SSH_URL = /^(?:ssh|git\+ssh):\/\//i;
 const SCP_URL = /^[^:\s@]+@[^:\s]+:\S+/;
@@ -148,6 +148,35 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${source}$`, 'i');
 }
 
+/** Store aliases like WindowsApps\\git.exe are not a real Git install. */
+export function isWindowsAppsGitPath(path: string): boolean {
+  return /(?:^|[\\/])WindowsApps(?:[\\/]|$)/i.test(path);
+}
+
+/** Git.exe next to Git Bash (`...\Git\bin\bash.exe` → `...\Git\cmd\git.exe`). */
+export function gitBinaryNearShell(
+  shellPath: string,
+  exists: (path: string) => boolean = existsSync,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (!shellPath) return null;
+  const dir = dirname(shellPath);
+  const parent = dirname(dir);
+  const names = platform === 'win32' ? ['git.exe', 'git'] : ['git'];
+  // git-bash.exe lives in Git\; bash.exe lives in Git\bin\. Try both layouts.
+  const candidates = names.flatMap((name) => [
+    join(dir, name),
+    join(dir, 'cmd', name),
+    join(dir, 'bin', name),
+    join(parent, 'cmd', name),
+    join(parent, 'bin', name),
+  ]);
+  for (const candidate of candidates) {
+    if (exists(candidate)) return candidate;
+  }
+  return null;
+}
+
 export function resolveGitBinary(
   env: NodeJS.ProcessEnv = process.env,
   exists: (path: string) => boolean = existsSync,
@@ -156,14 +185,18 @@ export function resolveGitBinary(
   const command = platform === 'win32' ? 'git.exe' : 'git';
   const dirs = (env.PATH || env.Path || '').split(delimiter).filter(Boolean);
   for (const dir of dirs) {
+    if (isWindowsAppsGitPath(dir)) continue;
     const candidate = join(dir, command);
-    if (exists(candidate)) return candidate;
+    if (exists(candidate) && !isWindowsAppsGitPath(candidate)) return candidate;
   }
   const fallbacks = platform === 'win32'
     ? [
         'C:\\Program Files\\Git\\cmd\\git.exe',
         'C:\\Program Files\\Git\\bin\\git.exe',
         'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
+        ...(env.LOCALAPPDATA
+          ? [join(env.LOCALAPPDATA, 'Programs', 'Git', 'cmd', 'git.exe')]
+          : []),
       ]
     : ['/usr/bin/git', '/usr/local/bin/git'];
   for (const candidate of fallbacks) {
