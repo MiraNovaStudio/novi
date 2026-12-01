@@ -5,10 +5,10 @@
 import { GitPanel } from '../../renderer/components/GitPanel';
 import type { GitStatus } from '../../types/global';
 
-function repoStatus(): GitStatus {
+function repoStatus(branch = 'main'): GitStatus {
   return {
     isRepo: true,
-    branch: 'main',
+    branch,
     files: [{ path: 'a.ts', status: 'modified', staged: true }],
     ahead: 2,
     behind: 1,
@@ -48,6 +48,21 @@ describe('GitPanel rounded layout', () => {
     expect(panel.getElement().textContent).not.toMatch(/Commit\s*\(/);
     expect(panel.getElement().textContent).not.toMatch(/Push\s*\(/);
     expect(panel.getElement().textContent).not.toMatch(/Pull\s*\(/);
+  });
+
+  it('truncates a long branch name so header icons stay visible', async () => {
+    await new Promise((r) => setTimeout(r, 150));
+    const name = Array.from(panel.getElement().querySelectorAll('span')).find((el) =>
+      (el.textContent ?? '').includes('main') && el.title === 'main'
+    ) as HTMLElement;
+    expect(name.style.overflow).toBe('hidden');
+    expect(name.style.textOverflow).toBe('ellipsis');
+    expect(name.style.whiteSpace).toBe('nowrap');
+    expect(name.style.flex).toMatch(/^1\b/);
+    expect(name.style.minWidth).toBe('0');
+    const refresh = Array.from(panel.getElement().querySelectorAll('button')).find((b) => b.title === 'Refresh');
+    expect(refresh).toBeDefined();
+    expect((refresh!.parentElement as HTMLElement).style.flexShrink).toBe('0');
   });
 
   it('uses rounded action buttons and no hard section borders', async () => {

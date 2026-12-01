@@ -65,3 +65,52 @@ export function parseGitStatusPorcelain(output: string): {
 
   return { isRepo: true, branch, files, ahead, behind };
 }
+
+function countFilesUpdated(text: string): number {
+  const stat = text.match(/(\d+) files? changed/);
+  if (stat) return Number(stat[1]);
+  return [...text.matchAll(/^ .+ +\|/gm)].length;
+}
+
+/** Remote-tracking branches created, moved, or pruned — never tags. */
+function countRemoteBranches(text: string): number {
+  const names = new Set<string>();
+  for (const match of text.matchAll(/->\s+(?:refs\/remotes\/)?origin\/(\S+)/g)) {
+    names.add(match[1].replace(/,+$/, ''));
+  }
+  return names.size;
+}
+
+function countPhrase(n: number, one: string, many: string): string {
+  return n === 1 ? `1 ${one}` : `${n} ${many}`;
+}
+
+/**
+ * Short pull status lines for the Git panel. Shown one at a time.
+ * Never lists files or branch names.
+ */
+export function summarizeGitPullMessages(text: string): string[] {
+  const raw = text.replace(/\r/g, '').trim();
+  const files = countFilesUpdated(raw);
+  const remotes = countRemoteBranches(raw);
+  const parts: string[] = [];
+
+  if (files > 0) {
+    parts.push(countPhrase(files, 'file updated', 'files updated'));
+  } else if (/already up to date/i.test(raw) || !raw) {
+    parts.push('Already up to date');
+  } else if (/fast-forward|merge made by/i.test(raw) || remotes === 0) {
+    parts.push('Pull complete');
+  }
+
+  if (remotes > 0) {
+    parts.push(countPhrase(remotes, 'remote branch updated', 'remote branches updated'));
+  }
+
+  if (parts.length === 0) return ['Already up to date.'];
+  return parts.map((part) => (part.endsWith('.') ? part : `${part}.`));
+}
+
+export function summarizeGitPullOutput(text: string): string {
+  return summarizeGitPullMessages(text).join(' ');
+}

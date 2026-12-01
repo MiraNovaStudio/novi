@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld('api', {
   gitCommit: (cwd: string, message: string) => ipcRenderer.invoke('git-commit', cwd, message),
   gitPush: (cwd: string) => ipcRenderer.invoke('git-push', cwd),
   gitPull: (cwd: string) => ipcRenderer.invoke('git-pull', cwd),
+  gitFetch: (cwd: string) => ipcRenderer.invoke('git-fetch', cwd),
   gitGetDiff: (cwd: string, filePath?: string) => ipcRenderer.invoke('git-get-diff', cwd, filePath),
   
   // Git watcher (event-driven monitoring)

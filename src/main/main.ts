@@ -793,6 +793,17 @@ void app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('git-fetch', async (_e, cwd: string) => {
+    try {
+      if (!isGitEnabled()) return { success: false };
+      await gitService.fetch(cwd);
+      return { success: true };
+    } catch (error) {
+      logError('Failed to fetch', error as Error);
+      throw error;
+    }
+  });
+
   ipcMain.handle('git-get-diff', async (_e, cwd: string, filePath?: string) => {
     try {
       return await gitService.getDiff(cwd, filePath);

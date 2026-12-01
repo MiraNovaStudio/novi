@@ -66,14 +66,18 @@ describe('GitPanel push and pull status', () => {
     expect(setStatus).toHaveBeenCalledWith('Push complete');
   });
 
-  it('shows Pull complete in the panel and status bar', async () => {
-    mockApi.gitPull.mockResolvedValue({ success: true });
+  it('shows what git pull did in the panel and status bar', async () => {
+    mockApi.gitPull.mockResolvedValue({
+      success: true,
+      messages: ['12 files updated.', '6 remote branches updated.'],
+    });
     await new Promise((r) => setTimeout(r, 150));
     clickButton('Pull');
     await new Promise((r) => setTimeout(r, 20));
     expect(mockApi.gitPull).toHaveBeenCalled();
-    expect(panel.getElement().textContent).toContain('Pull complete');
-    expect(setStatus).toHaveBeenCalledWith('Pull complete');
+    expect(panel.getElement().textContent).toContain('12 files updated.');
+    expect(panel.getElement().textContent).not.toContain('6 remote branches updated.');
+    expect(setStatus).toHaveBeenCalledWith('12 files updated.');
   });
 
   it('shows a push failure in the panel and status bar', async () => {

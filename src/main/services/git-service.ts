@@ -19,7 +19,7 @@ import { Worker } from 'worker_threads';
 import { gitCredentialHelper } from './git-credential-helper.js';
 import { formatSshGitError, isSshRemoteUrl, resolveGitBinary, resolveGitSshCommand, runGit, sshHostFromRemoteUrl } from './git-ssh.js';
 import { cacheGitSshPassword, createPassphraseRequester, getGitSshPassword, rejectGitSshPassword } from './git-ssh-secret.js';
-import { GIT_STATUS_ARGS, parseGitStatusPorcelain } from './git-cli.js';
+import { GIT_STATUS_ARGS, parseGitStatusPorcelain, summarizeGitPullMessages } from './git-cli.js';
 
 const EMPTY_STATUS: GitStatus = { isRepo: false, branch: null, files: [], ahead: 0, behind: 0 };
 /** `.git` is present; status files may be empty (clean tree) or unknown after a cancelled scan. */
@@ -197,6 +197,13 @@ class GitService {
     return { remote, url, branch };
   }
 
+  /** Fetch origin so `git status` can report behind/ahead. */
+  async fetch(cwd: string): Promise<void> {
+    const root = await this.findRoot(cwd) || cwd;
+    if (!isGitRepository(root)) return;
+    await this.fetchRemoteRef(root);
+  }
+
   /** Updates refs/remotes/<remote>/<branch> so ahead/behind is accurate after push. */
   private async fetchRemoteRef(dir: string): Promise<void> {
     try {
@@ -207,7 +214,7 @@ class GitService {
         if (!gitBinary) return;
         await runGit({
           dir,
-          args: ['fetch', info.remote, info.branch],
+          args: ['fetch', '--prune', info.remote],
           gitBinary,
           sshCommand: this.sshCommandFor(info.url),
           requestPassphrase: createPassphraseRequester((prompt) => this.requestSshPassphrase(prompt)),
@@ -254,7 +261,7 @@ class GitService {
     return resolveGitSshCommand(host, key, configText);
   }
 
-  private async runSshNetwork(dir: string, args: string[], operation: string, remoteUrl: string): Promise<{ success: boolean; error?: string }> {
+  private async runSshNetwork(dir: string, args: string[], operation: string, remoteUrl: string): Promise<{ success: boolean; error?: string; output?: string }> {
     const gitBinary = resolveGitBinary();
     if (!gitBinary) {
       const error = 'Git is not installed, so Novi cannot reach an SSH remote. Install Git and try again.';
@@ -277,8 +284,10 @@ class GitService {
       await this.log(operation, error, false);
       return { success: false, error };
     }
-    await this.log(operation, 'Success', true);
-    return { success: true };
+    const output = `${result.stdout}\n${result.stderr}`.trim();
+    const logged = output.length > 400 ? `${output.slice(0, 400)}…` : (output || 'Success');
+    await this.log(operation, logged, true);
+    return output ? { success: true, output } : { success: true };
   }
 
   async stageFile(cwd: string, filePath: string): Promise<boolean> {
@@ -396,15 +405,21 @@ class GitService {
     }
   }
 
-  async pull(cwd: string): Promise<{ success: boolean; error?: string }> {
+  async pull(cwd: string): Promise<{ success: boolean; error?: string; message?: string; messages?: string[] }> {
     try {
       const root = await this.findRoot(cwd) || cwd;
       const info = await this.readRemote(root);
       if (info && isSshRemoteUrl(info.url)) {
-        return await this.runSshNetwork(root, ['pull', '--no-edit', info.remote, info.branch], 'pull', info.url);
+        const fetched = await this.runSshNetwork(root, ['fetch', '--prune', info.remote], 'fetch', info.url);
+        if (!fetched.success) return fetched;
+        const merged = await this.runSshNetwork(root, ['merge', '--no-edit', `${info.remote}/${info.branch}`], 'pull', info.url);
+        if (!merged.success) return merged;
+        const messages = summarizeGitPullMessages([fetched.output, merged.output].filter(Boolean).join('\n'));
+        return { success: true, messages, message: messages[0] };
       }
       const name = await git.getConfig({ fs, dir: root, path: 'user.name' }) || 'Unknown';
       const email = await git.getConfig({ fs, dir: root, path: 'user.email' }) || 'unknown@unknown';
+      const before = await git.resolveRef({ fs, dir: root, ref: 'HEAD' }).catch(() => null);
 
       await git.pull({
         fs,
@@ -415,8 +430,10 @@ class GitService {
         onAuthFailure: (url) => this.handleAuthRetry(url, root),
       });
 
-      await this.log('pull', 'Success', true);
-      return { success: true };
+      const after = await git.resolveRef({ fs, dir: root, ref: 'HEAD' }).catch(() => null);
+      const messages = before && after && before === after ? ['Already up to date.'] : ['Pull complete'];
+      await this.log('pull', messages.join(' '), true);
+      return { success: true, messages, message: messages[0] };
     } catch (error: any) {
       const errorMsg = error.message || String(error);
       console.error('[GitService] Pull failed:', errorMsg);

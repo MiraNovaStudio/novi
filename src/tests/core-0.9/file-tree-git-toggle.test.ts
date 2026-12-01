@@ -97,4 +97,14 @@ describe('FileTree git toggle color', () => {
     await flush();
     expect(gitBtn(container)?.style.color).toBe('rgb(204, 204, 204)');
   });
+
+  it('shows the branch name in the footer without an ahead/behind count', async () => {
+    await mount();
+    appState.gitStatus = { isRepo: true, branch: 'main', files: [], ahead: 1, behind: 2 };
+    await flush();
+    expect(container.textContent).toContain('main');
+    expect(container.textContent).not.toContain('\u21911');
+    expect(container.textContent).not.toContain('\u21932');
+    expect(container.innerHTML).not.toContain('#007acc');
+  });
 });

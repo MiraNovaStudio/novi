@@ -84,12 +84,37 @@ describe('GitService SSH remotes', () => {
 
   it('pulls an ssh remote with system git', async () => {
     remote('ssh://git@example.com/team/app.git');
+    mockSsh.runGit.mockResolvedValue({
+      code: 0,
+      stdout: 'Already up to date.\n',
+      stderr: '',
+      timedOut: false,
+    });
 
-    await gitService.pull('/repo');
+    const result = await gitService.pull('/repo');
 
     expect(mockGit.pull).not.toHaveBeenCalled();
     expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
-      args: ['pull', '--no-edit', 'origin', 'main'],
+      args: ['fetch', '--prune', 'origin'],
+    }));
+    expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
+      args: ['merge', '--no-edit', 'origin/main'],
+    }));
+    expect(result).toEqual({
+      success: true,
+      messages: ['Already up to date.'],
+      message: 'Already up to date.',
+    });
+  });
+
+  it('fetches an ssh remote so ahead/behind can update', async () => {
+    remote('git@github.com:example/repo.git');
+
+    await gitService.fetch('/repo');
+
+    expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
+      dir: '/repo',
+      args: ['fetch', '--prune', 'origin'],
     }));
   });
 

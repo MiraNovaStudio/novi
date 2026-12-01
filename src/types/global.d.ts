@@ -63,6 +63,8 @@ export interface GitFileStatus {
 export interface GitOperationResult {
   success: boolean;
   error?: string;
+  message?: string;
+  messages?: string[];
 }
 
 export interface GitCredentialRequest {
@@ -129,6 +131,7 @@ declare global {
       gitCommit: (cwd: string, message: string) => Promise<GitOperationResult>;
       gitPush: (cwd: string) => Promise<GitOperationResult>;
       gitPull: (cwd: string) => Promise<GitOperationResult>;
+      gitFetch: (cwd: string) => Promise<GitOperationResult>;
       gitGetDiff: (cwd: string, filePath?: string) => Promise<string>;
       gitStartWatching: (repoPath: string) => Promise<void>;
       gitStopWatching: () => Promise<void>;

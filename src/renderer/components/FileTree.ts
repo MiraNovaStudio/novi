@@ -146,6 +146,7 @@ export class FileTree extends Component {
       display: 'none', alignItems: 'center', gap: '8px',
       padding: '8px 12px', borderTop: '1px solid #3e3e42',
       backgroundColor: '#252526', fontSize: '12px', color: '#cccccc',
+      overflow: 'hidden', minWidth: '0',
     });
 
     this.homeIconEl = el('span', { title: 'Home file tree', 'aria-label': 'Home file tree' }, '\u2302');
@@ -699,23 +700,16 @@ export class FileTree extends Component {
       clearChildren(this.footerEl);
 
       const gitIcon = el('span', {}, '\u2387');
-      setStyles(gitIcon, { fontSize: '14px', opacity: '0.9' });
+      setStyles(gitIcon, { fontSize: '14px', opacity: '0.9', flexShrink: '0' });
       this.footerEl.appendChild(gitIcon);
 
-      const branch = el('span', {}, git.branch || 'detached');
-      setStyles(branch, { fontSize: '12px', color: '#cccccc' });
+      const branchLabel = git.branch || 'detached';
+      const branch = el('span', { title: branchLabel }, branchLabel);
+      setStyles(branch, {
+        fontSize: '12px', color: '#cccccc', overflow: 'hidden',
+        textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: '0', flex: '1',
+      });
       this.footerEl.appendChild(branch);
-
-      if (git.ahead > 0) {
-        const badge = el('span', {}, `\u2191${git.ahead}`);
-        setStyles(badge, { fontSize: '11px', padding: '2px 4px', backgroundColor: '#007acc', color: '#ffffff', borderRadius: '3px' });
-        this.footerEl.appendChild(badge);
-      }
-      if (git.behind > 0) {
-        const badge = el('span', {}, `\u2193${git.behind}`);
-        setStyles(badge, { fontSize: '11px', padding: '2px 4px', backgroundColor: '#007acc', color: '#ffffff', borderRadius: '3px' });
-        this.footerEl.appendChild(badge);
-      }
     } else {
       this.footerEl.style.display = 'none';
     }
