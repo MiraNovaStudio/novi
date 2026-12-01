@@ -16,6 +16,11 @@ jest.mock('electron', () => ({
       return '/tmp';
     }),
   },
+  safeStorage: {
+    isEncryptionAvailable: jest.fn(() => false),
+    encryptString: jest.fn(),
+    decryptString: jest.fn(),
+  },
 }));
 
 // Suppress console output during tests

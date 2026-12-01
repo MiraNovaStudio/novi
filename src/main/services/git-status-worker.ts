@@ -19,6 +19,31 @@ import git from 'isomorphic-git';
 import * as fs from 'fs';
 import { join } from 'path';
 
+/** isomorphic-git statusMatrix may rewrite .git/index without index.lock; that races native git. */
+function isGitIndexPath(filepath: string): boolean {
+  return /(?:^|[/\\])\.git[/\\]index$/i.test(filepath);
+}
+
+function readOnlyIndexFs(): typeof fs {
+  const writeFile = ((filepath: string, ...rest: unknown[]) => {
+    if (isGitIndexPath(String(filepath))) {
+      const cb = rest[rest.length - 1];
+      if (typeof cb === 'function') (cb as (err: null) => void)(null);
+      return Promise.resolve();
+    }
+    return (fs.writeFile as Function).apply(fs, [filepath, ...rest]);
+  }) as typeof fs.writeFile;
+  return Object.assign({}, fs, {
+    writeFile,
+    promises: Object.assign({}, fs.promises, {
+      writeFile: async (filepath: string, data: Parameters<typeof fs.promises.writeFile>[1], opts?: Parameters<typeof fs.promises.writeFile>[2]) => {
+        if (isGitIndexPath(filepath)) return;
+        return fs.promises.writeFile(filepath, data, opts as never);
+      },
+    }),
+  });
+}
+
 export interface GitFileStatus {
   path: string;
   status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'staged';
@@ -194,14 +219,18 @@ async function run(): Promise<void> {
     }
 
     const branch = await git.currentBranch({ fs, dir: cwd }) || null;
-    const matrix = await git.statusMatrix({ fs, dir: cwd });
+    const matrix = await git.statusMatrix({ fs: readOnlyIndexFs(), dir: cwd });
     const files = await filterEolFalsePositives(cwd, parseStatusMatrix(matrix));
     const { ahead, behind } = await getAheadBehind(cwd, branch);
 
     const status: GitStatus = { isRepo: true, branch, files, ahead, behind };
     parentPort?.postMessage({ ok: true, status });
   } catch (error) {
-    parentPort?.postMessage({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    const stillRepo = fs.existsSync(join(cwd, '.git', 'HEAD'));
+    parentPort?.postMessage({
+      ok: true,
+      status: { isRepo: stillRepo, branch: null, files: [], ahead: 0, behind: 0 },
+    });
   }
 }
 

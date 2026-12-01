@@ -19,6 +19,7 @@ import { MonacoEditor } from './MonacoEditor.js';
 import { ImageEditor } from './ImageEditor.js';
 import { planImageEditorSync } from './image-editor-sync.js';
 import { FileTree } from './FileTree.js';
+import { resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from './file-tree-root.js';
 import { GitPanel } from './GitPanel.js';
 import { Terminal } from './Terminal.js';
 import { SettingsTab } from './SettingsTab.js';
@@ -52,6 +53,7 @@ export class App extends Component {
   private showGitPanel = false;
   private gitEnabled = true;
   private workspaceRoot: string | null = null;
+  private userHomeDir: string | null = null;
   private activeTab: ActiveTab | null = null;
   private terminalTabs: Array<{ id: string; fileName: string; workspaceRoot?: string | null; initialHistory?: string }> = [];
   private untitledCounter = 1;
@@ -231,6 +233,7 @@ export class App extends Component {
       onAllTabsClosed: () => {
         this.showWelcome = true;
         this.setActiveTab(null);
+        this.updateContentVisibility();
       },
       onTabSwitch: (tab) => this.onTabSwitch(tab),
       onTabClose: (tabId) => this.onTabClose(tabId),
@@ -284,7 +287,7 @@ export class App extends Component {
       onNewTerminal: () => this.actionContext.onNewTerminal?.(),
       onRootChange: (p) => { this.fileTreeReportedRoot = p; this.statusBar.fileTreePath = p; },
       showGitToggle: true,
-      showOpenFolder: this.singleFileTree,
+      showOpenFolder: true,
     });
     this.fileTree.loading = true;
     this.fileTree.mount(this.fileTreeContainerEl);
@@ -299,6 +302,10 @@ export class App extends Component {
         try {
           const status = await window.api.gitGetStatus(gitRoot);
           if (status.isRepo) appState.gitStatus = status;
+          else {
+            appState.gitStatus = null;
+            this.hideGitPanel();
+          }
         } catch (error) {
           console.error('[App] Failed to refresh git status:', error);
         }
@@ -534,7 +541,6 @@ export class App extends Component {
     const sftHandler = () => {
       window.api?.getSetting<boolean>('singlefiletree', false).then((v) => {
         this.singleFileTree = !!v;
-        this.fileTree.setShowOpenFolder(this.singleFileTree);
         this.updateFileTreeDisplayRoot();
       });
     };
@@ -798,12 +804,26 @@ export class App extends Component {
   // Settings loading
   // ============================================================
 
+  private async ensureDefaultHomeRoot(): Promise<void> {
+    if (!this.userHomeDir && window.api?.getHomeDirectory) {
+      try {
+        this.userHomeDir = await window.api.getHomeDirectory();
+      } catch {
+        this.userHomeDir = null;
+      }
+    }
+    if (!this.workspaceRoot && this.userHomeDir) {
+      this.workspaceRoot = this.userHomeDir;
+    }
+  }
+
   private async loadSettings(): Promise<void> {
     try {
+      await this.ensureDefaultHomeRoot();
       const sf = await window.api?.getSetting<boolean>('singlefiletree', false);
       this.singleFileTree = !!sf;
-      this.fileTree.setShowOpenFolder(this.singleFileTree);
       if (this.singleFileTree) this.fileTree.loading = false;
+      this.updateFileTreeDisplayRoot();
       const ef = await window.api?.getSetting<number>('fontSize', 14);
       const tf = await window.api?.getSetting<number>('terminalFontSize', 14);
       this.editorFontSize = ef ?? 14;
@@ -868,6 +888,8 @@ export class App extends Component {
 
   private async loadWorkspace(): Promise<void> {
     if (!window.api?.workspaceLoad || !window.api?.getCommandLineArgs) {
+      await this.ensureDefaultHomeRoot();
+      this.updateFileTreeDisplayRoot();
       ensureReady('tabbar-ready').then(() => {
         this.createInitialTerminal();
       }).catch(() => {});
@@ -878,6 +900,8 @@ export class App extends Component {
     const keeptabs = await window.api.getSetting<boolean>('keeptabs', true);
     if (args.includes('--clean') || !keeptabs) {
       console.log('[App] Skipping workspace restoration');
+      await this.ensureDefaultHomeRoot();
+      this.updateFileTreeDisplayRoot();
       await ensureReady('tabbar-ready');
       this.createInitialTerminal();
       return;
@@ -886,6 +910,8 @@ export class App extends Component {
     try {
       const workspace = await window.api.workspaceLoad();
       if (!workspace) {
+        await this.ensureDefaultHomeRoot();
+        this.updateFileTreeDisplayRoot();
         await ensureReady('tabbar-ready');
         this.createInitialTerminal();
         return;
@@ -1005,6 +1031,9 @@ export class App extends Component {
       console.error('[App] Failed to load workspace:', error);
       this.createInitialTerminal();
     }
+
+    await this.ensureDefaultHomeRoot();
+    this.updateFileTreeDisplayRoot();
   }
 
   private createInitialTerminal(): void {
@@ -1066,26 +1095,31 @@ export class App extends Component {
   }
 
   private get currentFileTreeDisplayRoot(): string | null {
-    if (this.singleFileTree) return this.workspaceRoot;
-    if (this.activeTab?.type === 'terminal') {
-      const t = this.terminalFileTreeRoots[this.activeTab.id];
-      return t?.overriddenRoot ?? t?.cwd ?? null;
-    }
-    if (this.activeTab?.type === 'file' || this.activeTab?.type === 'image') {
-      return this.fileTabToTreeRoot[this.activeTab.id] || this.workspaceRoot;
-    }
-    if (this.activeTab?.type === 'settings') {
-      return this.lastFileTreeRoot || this.workspaceRoot;
-    }
-    return this.workspaceRoot;
+    return this.resolveDisplayedFileTree().root;
+  }
+
+  private resolveDisplayedFileTree() {
+    const terminal = this.activeTab?.type === 'terminal'
+      ? this.terminalFileTreeRoots[this.activeTab.id]
+      : undefined;
+    return resolveFileTreeDisplayRoot({
+      singleFileTree: this.singleFileTree,
+      homeRoot: resolveHomeFileTreeRoot(this.workspaceRoot, this.userHomeDir),
+      activeType: this.activeTab?.type ?? null,
+      terminalRoot: terminal?.overriddenRoot ?? terminal?.cwd ?? null,
+      fileTabRoot: this.activeTab && (this.activeTab.type === 'file' || this.activeTab.type === 'image')
+        ? this.fileTabToTreeRoot[this.activeTab.id] ?? null
+        : null,
+    });
   }
 
   private updateFileTreeDisplayRoot(): void {
-    const root = this.currentFileTreeDisplayRoot;
+    const { root, isHomeTree } = this.resolveDisplayedFileTree();
     if (this.activeTab?.type !== 'settings' && root) {
       this.lastFileTreeRoot = root;
     }
     if (this.fileTree) {
+      this.fileTree.setShowOpenFolder(isHomeTree);
       // "loading" only means anything while we're genuinely waiting on the
       // active terminal's PTY to report its cwd via OSC7 (terminalOnPwd is
       // the only other place that clears it in multi-tree mode) — that's
@@ -1097,7 +1131,7 @@ export class App extends Component {
       // never fire and this flag would otherwise stay stuck true forever,
       // permanently blocking displayRoot below and leaving the sidebar
       // spinning indefinitely.
-      if (this.activeTab?.type !== 'terminal') this.fileTree.loading = false;
+      if (this.activeTab?.type !== 'terminal' || isHomeTree) this.fileTree.loading = false;
       if (!this.fileTree.isLoading) this.fileTree.displayRoot = root;
     }
     if (this.gitPanel && this.gitEnabled) {
@@ -1119,7 +1153,10 @@ export class App extends Component {
           window.api.gitGetStatus(effectiveGitRoot).then((status) => {
             if (this.lastGitRoot !== effectiveGitRoot) return; // superseded by a newer root change
             appState.gitStatus = status.isRepo ? status : null;
+            if (!status.isRepo) this.hideGitPanel();
           }).catch(() => {});
+        } else {
+          this.hideGitPanel();
         }
       }
       this.gitPanel.workspaceRoot = effectiveGitRoot;
@@ -1159,6 +1196,13 @@ export class App extends Component {
     const showSettings = at?.type === 'settings' && !showW;
     this.settingsContainerEl.style.display = showSettings ? 'flex' : 'none';
     if (showSettings) this.settingsTab?.notifyShown();
+  }
+
+  /** Leave the Git panel when the displayed directory is not a repository. */
+  private hideGitPanel(): void {
+    if (!this.showGitPanel) return;
+    this.showGitPanel = false;
+    this.updateSidebarVisibility();
   }
 
   private updateSidebarVisibility(): void {
@@ -1440,8 +1484,11 @@ export class App extends Component {
   }
 
   private async onFileTreeDirectoryOpen(dirPath: string): Promise<void> {
-    if (this.singleFileTree) {
+    if (this.resolveDisplayedFileTree().isHomeTree) {
       this.workspaceRoot = dirPath;
+      if (this.activeTab && (this.activeTab.type === 'file' || this.activeTab.type === 'image')) {
+        this.fileTabToTreeRoot = { ...this.fileTabToTreeRoot, [this.activeTab.id]: dirPath };
+      }
     } else if (this.activeTab?.type === 'terminal') {
       this.terminalFileTreeRoots = {
         ...this.terminalFileTreeRoots,
@@ -1459,7 +1506,10 @@ export class App extends Component {
         try {
           const status = await window.api.gitGetStatus(dirPath);
           if (status.isRepo) appState.gitStatus = status;
-          else appState.gitStatus = null;
+          else {
+            appState.gitStatus = null;
+            this.hideGitPanel();
+          }
         } catch { appState.gitStatus = null; }
       }
     }

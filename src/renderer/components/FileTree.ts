@@ -84,6 +84,7 @@ export class FileTree extends Component {
   private headerBtnsEl: HTMLElement;
   private contentEl: HTMLElement;
   private footerEl: HTMLElement;
+  private homeIconEl: HTMLElement;
 
   // Git status coloring — rebuilt from appState.gitStatus each render()
   private gitFileStatus = new Map<string, GitFileStatus['status']>();
@@ -102,6 +103,7 @@ export class FileTree extends Component {
     setStyles(this.el, {
       display: 'flex', flexDirection: 'column', height: '100%',
       backgroundColor: '#252526', color: '#cccccc',
+      position: 'relative',
     });
 
     // Header
@@ -135,9 +137,23 @@ export class FileTree extends Component {
       backgroundColor: '#252526', fontSize: '12px', color: '#cccccc',
     });
 
+    this.homeIconEl = el('span', { title: 'Home file tree', 'aria-label': 'Home file tree' }, '\u2302');
+    setStyles(this.homeIconEl, {
+      position: 'absolute',
+      right: '26px',
+      bottom: '8px',
+      fontSize: '14px',
+      lineHeight: '1',
+      color: '#73c991',
+      pointerEvents: 'none',
+      zIndex: '1',
+    });
+
     this.el.appendChild(this.headerEl);
     this.el.appendChild(this.contentEl);
     this.el.appendChild(this.footerEl);
+    this.el.appendChild(this.homeIconEl);
+    this.syncHomeIcon();
 
     // Context menu on empty space
     this.el.addEventListener('contextmenu', (e) => {
@@ -175,6 +191,8 @@ export class FileTree extends Component {
       this.rootPath = this.config.initialPath;
       this.loadDirectory(this.config.initialPath);
       this.config.onDirectoryOpen?.(this.config.initialPath);
+    } else if (this.config.showOpenFolder) {
+      void this.loadUserHome();
     }
     this.config.onRootChange?.(this.rootPath);
 
@@ -224,7 +242,17 @@ export class FileTree extends Component {
   }
 
   set displayRoot(path: string | null) {
-    if (path && path !== this.rootPath) {
+    if (!path) {
+      if (this.config.showOpenFolder) {
+        this.rootPath = null;
+        this.tree = [];
+        void this.loadUserHome();
+      } else if (this.rootPath !== null) {
+        this.reset();
+      }
+      return;
+    }
+    if (path !== this.rootPath) {
       this.rootPath = path;
       this.expandedDirs.clear(); // Old expanded paths are stale for the new root
       this.loadDirectory(path);
@@ -234,6 +262,23 @@ export class FileTree extends Component {
   }
 
   // --- Directory Operations ---
+
+  private async loadUserHome(): Promise<void> {
+    if (this.rootPath || !window.api?.getHomeDirectory) return;
+    try {
+      const home = await window.api.getHomeDirectory();
+      if (!home) return;
+      if (this.rootPath && this.rootPath !== home) return;
+      if (this.rootPath === home) return;
+      this.rootPath = home;
+      await this.loadDirectory(home);
+      this.setupFileWatcher();
+      this.config.onDirectoryOpen?.(home);
+      this.config.onRootChange?.(home);
+    } catch (err) {
+      console.error('[FileTree] Failed to load user home:', err);
+    }
+  }
 
   private async openDirectory(): Promise<void> {
     if (!window.api?.selectDirectory) return;
@@ -312,6 +357,7 @@ export class FileTree extends Component {
   }
 
   private reset(): void {
+    this.stopFileWatcher();
     this.rootPath = null;
     this.tree = [];
     this.expandedDirs.clear();
@@ -365,6 +411,11 @@ export class FileTree extends Component {
     this.renderHeader();
     this.renderContent();
     this.renderFooter();
+    this.syncHomeIcon();
+  }
+
+  private syncHomeIcon(): void {
+    this.homeIconEl.style.display = this.config.showOpenFolder ? 'block' : 'none';
   }
 
   /**
@@ -438,7 +489,7 @@ export class FileTree extends Component {
       gitBtn.addEventListener('click', () => this.config.onToggleGit!());
       this.headerBtnsEl.appendChild(gitBtn);
     }
-    if (this.config.showOpenFolder && this.rootPath) {
+    if (this.config.showOpenFolder) {
       const openBtn = this.makeHeaderBtn('\ud83d\udcc2', 'Open Folder');
       openBtn.addEventListener('click', () => this.openDirectory());
       this.headerBtnsEl.appendChild(openBtn);
@@ -489,25 +540,13 @@ export class FileTree extends Component {
     }
 
     if (this.tree.length === 0 && !this.rootPath) {
-      // Empty state
       const empty = el('div');
       setStyles(empty, {
         display: 'flex', flexDirection: 'column', alignItems: 'center',
         justifyContent: 'center', padding: '32px 16px', textAlign: 'center',
         color: '#858585', fontSize: '13px',
       });
-      empty.appendChild(el('p', {}, 'No folder open'));
-      if (this.config.showOpenFolder) {
-        const openBtn = document.createElement('button');
-        openBtn.textContent = 'Open Folder';
-        setStyles(openBtn, {
-          marginTop: '16px', padding: '8px 16px', backgroundColor: '#0e639c',
-          color: '#ffffff', border: 'none', borderRadius: '4px',
-          cursor: 'pointer', fontSize: '13px',
-        });
-        openBtn.addEventListener('click', () => this.openDirectory());
-        empty.appendChild(openBtn);
-      }
+      empty.appendChild(el('p', {}, 'Select a directory'));
       this.contentEl.appendChild(empty);
       return;
     }
@@ -875,13 +914,17 @@ export class FileTree extends Component {
 
   // --- Cleanup ---
 
-  protected onDestroy(): void {
-    this.hideContextMenu();
+  private stopFileWatcher(): void {
     if (this.config.driveFileWatcher && window.api?.fileTreeStopWatching) {
       window.api.fileTreeStopWatching();
     }
     if (window.api?.fileTreeRemoveChangeListener) {
       window.api.fileTreeRemoveChangeListener();
     }
+  }
+
+  protected onDestroy(): void {
+    this.hideContextMenu();
+    this.stopFileWatcher();
   }
 }

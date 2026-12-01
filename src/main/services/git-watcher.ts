@@ -3,17 +3,12 @@
  */
 
 /**
- * GitWatcher - Event-driven Git repository monitoring
+ * GitWatcher - Git repository monitoring
  *
- * Watches ONLY .git/ internals (HEAD, index, refs/, FETCH_HEAD, ORIG_HEAD)
- * to detect git state changes. Does NOT watch working tree files — that would
- * react to gitignored build artifacts, temp files, and OS-level phantom events,
- * causing unnecessary statusMatrix() scans and memory spikes.
- *
- * When .git internals change (commit, checkout, merge, rebase, stage, etc.),
- * emits a debounced 'change' event so the renderer can refresh git status.
- *
- * Implements an async queue to prevent git operation race conditions.
+ * Watches .git internals (commit, stage, checkout) and the working tree
+ * (save, create, delete) so unstaged edits show up in the Git panel.
+ * Heavy directories are skipped. A 2s poll covers editors and drives
+ * that do not emit file-watch events.
  */
 
 import { watch, FSWatcher } from 'chokidar';
@@ -24,6 +19,24 @@ import { join, relative } from 'path';
 
 // Debug flag - set to true to enable verbose git operation logging
 const DEBUG_GIT_OPERATIONS = false;
+
+/** How often to re-run git status while a repo is watched. */
+export const GIT_STATUS_POLL_MS = 2000;
+export const GIT_WATCH_DEBOUNCE_MS = 400;
+
+const IGNORED_DIR_NAMES = new Set([
+  '.git', 'node_modules', 'dist', 'build', 'coverage', '.novi', '.next', '.cache', '.turbo',
+]);
+
+/** True for build artifacts and editor swap files that should not trigger a status refresh. */
+export function shouldIgnoreGitWorktreePath(relPath: string): boolean {
+  const parts = relPath.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.some((part) => IGNORED_DIR_NAMES.has(part))) return true;
+  const base = parts[parts.length - 1] ?? '';
+  if (base === '.DS_Store') return true;
+  if (base.endsWith('.swp') || base.endsWith('.swo') || base.endsWith('~')) return true;
+  return false;
+}
 
 interface QueuedOperation<T> {
   operation: () => Promise<T>;
@@ -83,10 +96,13 @@ class AsyncQueue {
  */
 export class GitWatcher extends EventEmitter {
   private watcher: FSWatcher | null = null;
+  private worktreeWatcher: FSWatcher | null = null;
   private watchedPath: string | null = null;
   private queue: AsyncQueue;
   private logPath: string;
   private changeDebounceTimer: NodeJS.Timeout | null = null;
+  private pollTimer: NodeJS.Timeout | null = null;
+  private pollInFlight = false;
 
   constructor() {
     super();
@@ -115,13 +131,11 @@ export class GitWatcher extends EventEmitter {
   }
 
   /**
-   * Start watching a repository's .git/ internals.
-   * Only watches HEAD, index, refs/, FETCH_HEAD, ORIG_HEAD — the minimal set
-   * needed to detect git state changes (commit, checkout, stage, merge, etc.).
+   * Start watching a repository: .git internals, working tree, and a status poll.
    */
   async watch(repoPath: string): Promise<void> {
     // Stop existing watcher if any
-    if (this.watcher) {
+    if (this.watcher || this.worktreeWatcher || this.pollTimer) {
       await this.unwatch();
     }
 
@@ -169,6 +183,9 @@ export class GitWatcher extends EventEmitter {
       this.emit('error', error);
     });
 
+    this.startWorktreeWatch(repoPath);
+    this.startPoll();
+
     this.emit('watch-started', repoPath);
   }
 
@@ -177,32 +194,82 @@ export class GitWatcher extends EventEmitter {
    */
   async unwatch(): Promise<void> {
     const watcher = this.watcher;
-    if (!watcher) return;
+    const worktree = this.worktreeWatcher;
+    if (!watcher && !worktree && !this.pollTimer) return;
 
     if (DEBUG_GIT_OPERATIONS) {
       console.log('[GitWatcher] Stopping watch on:', this.watchedPath);
     }
     const pathToLog = this.watchedPath || 'unknown';
     this.watcher = null;
+    this.worktreeWatcher = null;
     this.watchedPath = null;
+    this.stopPoll();
+    this.pollInFlight = false;
     if (this.changeDebounceTimer) {
       clearTimeout(this.changeDebounceTimer);
       this.changeDebounceTimer = null;
     }
 
     await this.log('WATCH_STOP', pathToLog);
-    try {
-      await watcher.close();
-    } catch (err) {
-      console.error('[GitWatcher] Error closing watcher:', err);
+    for (const instance of [watcher, worktree]) {
+      if (!instance) continue;
+      try {
+        await instance.close();
+      } catch (err) {
+        console.error('[GitWatcher] Error closing watcher:', err);
+      }
     }
     this.emit('watch-stopped');
+  }
+
+  private startWorktreeWatch(repoPath: string): void {
+    this.worktreeWatcher = watch(repoPath, {
+      persistent: true,
+      ignoreInitial: true,
+      ignorePermissionErrors: true,
+      ignored: (absPath: string) => shouldIgnoreGitWorktreePath(relative(repoPath, absPath)),
+      awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
+    });
+
+    const handler = (absPath: string) => this.handleWorktreeChange(absPath);
+    this.worktreeWatcher.on('change', handler);
+    this.worktreeWatcher.on('add', handler);
+    this.worktreeWatcher.on('unlink', handler);
+    this.worktreeWatcher.on('error', (error: unknown) => {
+      console.error('[GitWatcher] Worktree watcher error:', error);
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      this.log('ERROR', errorMsg);
+    });
+  }
+
+  private startPoll(): void {
+    this.stopPoll();
+    this.pollInFlight = false;
+    this.pollTimer = setInterval(() => this.tickPoll(), GIT_STATUS_POLL_MS);
+  }
+
+  private tickPoll(): void {
+    if (!this.watchedPath || this.pollInFlight) return;
+    this.pollInFlight = true;
+    this.emit('change', { type: 'poll', path: this.watchedPath });
+  }
+
+  /** Call when the status refresh for a poll (or any in-flight status) has finished. */
+  endPoll(): void {
+    this.pollInFlight = false;
+  }
+
+  private stopPoll(): void {
+    if (!this.pollTimer) return;
+    clearInterval(this.pollTimer);
+    this.pollTimer = null;
   }
 
   /**
    * Handle .git/ internal file changes.
    * Debounced — git operations often touch multiple files (e.g. commit updates
-   * both index and refs/), so we wait 500ms for the dust to settle before
+   * both index and refs/), so we wait for the dust to settle before
    * emitting a single 'change' event.
    */
   private handleGitInternalChange(absolutePath: string): void {
@@ -214,16 +281,28 @@ export class GitWatcher extends EventEmitter {
       console.log(`[GitWatcher] .git change detected: ${relativePath}`);
     }
     this.log('GIT_CHANGE', relativePath);
+    this.scheduleChange('git-internal', relativePath);
+  }
 
-    // Debounce: git operations touch multiple .git files in rapid succession
+  private handleWorktreeChange(absolutePath: string): void {
+    if (!this.watchedPath) return;
+    const relativePath = relative(this.watchedPath, absolutePath);
+    if (shouldIgnoreGitWorktreePath(relativePath)) return;
+    if (DEBUG_GIT_OPERATIONS) {
+      console.log(`[GitWatcher] worktree change detected: ${relativePath}`);
+    }
+    this.log('WORKTREE_CHANGE', relativePath);
+    this.scheduleChange('worktree', relativePath);
+  }
+
+  private scheduleChange(type: string, relativePath: string): void {
     if (this.changeDebounceTimer) {
       clearTimeout(this.changeDebounceTimer);
     }
-
     this.changeDebounceTimer = setTimeout(() => {
       this.changeDebounceTimer = null;
-      this.emit('change', { type: 'git-internal', path: relativePath });
-    }, 500);
+      this.emit('change', { type, path: relativePath });
+    }, GIT_WATCH_DEBOUNCE_MS);
   }
 
   /**

@@ -10,6 +10,10 @@ const mockApi = {
   terminalKill: jest.fn().mockResolvedValue({ success: true }),
   browseForExecutable: jest.fn().mockResolvedValue(null),
   browseForSshKey: jest.fn().mockResolvedValue(null),
+  gitSshPasswordStatus: jest.fn().mockResolvedValue({ stored: false, remember: false, encryptionAvailable: true }),
+  gitSshPasswordSave: jest.fn().mockResolvedValue({ success: true }),
+  gitSshPasswordForget: jest.fn().mockResolvedValue({ stored: false, remember: false, encryptionAvailable: true }),
+  gitSshPasswordRemember: jest.fn().mockResolvedValue({ stored: false, remember: false, encryptionAvailable: true }),
   getPlatform: jest.fn().mockResolvedValue('win32'),
   checkWslAvailable: jest.fn().mockResolvedValue(false),
 };

@@ -22,6 +22,15 @@ jest.mock('fs/promises', () => ({
 // inspect/drive them.
 const mockWorkerInstances: EventEmitter[] = [];
 
+jest.mock('../../main/services/git-ssh', () => ({
+  isSshRemoteUrl: jest.fn(() => false),
+  resolveGitBinary: jest.fn(() => null),
+  resolveGitSshCommand: jest.fn(),
+  runGit: jest.fn(),
+  formatSshGitError: jest.fn(),
+  sshHostFromRemoteUrl: jest.fn(),
+}));
+
 jest.mock('worker_threads', () => ({
   Worker: jest.fn().mockImplementation((scriptPath: string, options: { workerData: { cwd: string } }) => {
     const worker = new (require('events').EventEmitter)() as EventEmitter & {
@@ -71,13 +80,13 @@ describe('GitService.getStatus', () => {
     await expect(promise).resolves.toEqual(status);
   });
 
-  it('resolves with an empty status when the worker reports an error', async () => {
+  it('still reports a repository when the worker errors after .git/HEAD was found', async () => {
     existsSyncSpy.mockReturnValue(true);
 
     const promise = gitService.getStatus('/some/repo');
     mockWorkerInstances[0].emit('message', { ok: false, error: 'boom' });
 
-    await expect(promise).resolves.toEqual({ isRepo: false, branch: null, files: [], ahead: 0, behind: 0 });
+    await expect(promise).resolves.toEqual({ isRepo: true, branch: null, files: [], ahead: 0, behind: 0 });
   });
 
   it('terminates a still-running scan when a newer request supersedes it', async () => {
@@ -88,9 +97,9 @@ describe('GitService.getStatus', () => {
 
     const second = gitService.getStatus('/repo-b');
 
-    // The stale scan for /repo-a is cancelled — its promise resolves as "not a repo"
-    // and its worker is terminated outright rather than left to keep scanning.
-    await expect(first).resolves.toEqual({ isRepo: false, branch: null, files: [], ahead: 0, behind: 0 });
+    // The stale scan is cancelled — it still reports a repo (the tree may be
+    // clean or the scan incomplete) rather than "not a repository".
+    await expect(first).resolves.toEqual({ isRepo: true, branch: null, files: [], ahead: 0, behind: 0 });
     expect(firstWorker.terminate).toHaveBeenCalled();
 
     const status = { isRepo: true, branch: 'main', files: [], ahead: 1, behind: 0 };
@@ -112,7 +121,7 @@ describe('GitService.cancelActiveStatus', () => {
 
     gitService.cancelActiveStatus();
 
-    await expect(promise).resolves.toEqual({ isRepo: false, branch: null, files: [], ahead: 0, behind: 0 });
+    await expect(promise).resolves.toEqual({ isRepo: true, branch: null, files: [], ahead: 0, behind: 0 });
     expect(worker.terminate).toHaveBeenCalled();
   });
 });

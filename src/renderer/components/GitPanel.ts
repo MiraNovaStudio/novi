@@ -10,6 +10,9 @@ import { Component } from '../core/component.js';
 import { el, clearChildren, setStyles } from '../core/dom.js';
 import type { GitStatus, GitFileStatus } from '../../types/global';
 
+/** Wait after a git-change event before refreshing. git status is cheap. */
+export const GIT_PANEL_REFRESH_DEBOUNCE_MS = 300;
+
 export interface GitPanelConfig {
   workspaceRoot: string | null;
   onRefreshStatus?: () => void;
@@ -34,6 +37,9 @@ export class GitPanel extends Component {
   private credentialPlaceholder = 'Password or Personal Access Token';
   private changeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private changeListenerRegistered = false;
+  private statusRequestId = 0;
+  private statusInFlight = false;
+  private statusQueued = false;
 
   // DOM elements
   private containerEl: HTMLElement;
@@ -76,7 +82,6 @@ export class GitPanel extends Component {
         this.needsCredentials = true;
         this.credentialInput = '';
         this.error = null;
-        this.success = null;
         this.render();
       });
       this.addCleanup(() => window.api?.gitRemoveCredentialListener?.());
@@ -112,24 +117,12 @@ export class GitPanel extends Component {
 
     window.api.gitOnChange(() => {
       // Debounce: many file changes fire rapidly — only refresh once they settle.
-      // Without this, N file changes trigger N concurrent statusMatrix() scans,
-      // each reading every file in the repo, causing massive native memory usage.
       if (this.changeDebounceTimer) clearTimeout(this.changeDebounceTimer);
       this.changeDebounceTimer = setTimeout(() => {
         this.changeDebounceTimer = null;
         const root = this._workspaceRoot;
-        if (root && window.api?.gitManualRefresh) {
-          window.api.gitManualRefresh(root).then((status: GitStatus) => {
-            this.gitStatus = status;
-            this.error = null;
-            this.onRefreshStatus?.();
-            this.render();
-          }).catch(() => {
-            this.error = 'Failed to get Git status';
-            this.render();
-          });
-        }
-      }, 1000);
+        if (root) void this.applyStatusFrom(root);
+      }, GIT_PANEL_REFRESH_DEBOUNCE_MS);
     });
 
     this.addCleanup(() => {
@@ -139,16 +132,38 @@ export class GitPanel extends Component {
     });
   }
 
-  private async refreshStatus(): Promise<void> {
-    if (!this._workspaceRoot || !window.api?.gitManualRefresh) return;
+  private async applyStatusFrom(root: string): Promise<void> {
+    if (!window.api?.gitManualRefresh) return;
+    if (this.statusInFlight) {
+      this.statusQueued = true;
+      return;
+    }
+    this.statusInFlight = true;
+    const requestId = ++this.statusRequestId;
     try {
-      this.gitStatus = await window.api.gitManualRefresh(this._workspaceRoot);
-      this.error = null;
+      const status = await window.api.gitManualRefresh(root);
+      if (requestId !== this.statusRequestId || this._workspaceRoot !== root) return;
+      this.gitStatus = status;
+      if (!this.needsCredentials) this.error = null;
+      if (!status.isRepo) this.onToggleFiles?.();
       this.onRefreshStatus?.();
     } catch (_) {
-      this.error = 'Failed to get Git status';
+      if (requestId !== this.statusRequestId) return;
+      if (!this.needsCredentials) this.error = 'Failed to get Git status';
+    } finally {
+      this.statusInFlight = false;
+      if (this.statusQueued) {
+        this.statusQueued = false;
+        const current = this._workspaceRoot;
+        if (current) void this.applyStatusFrom(current);
+      }
     }
-    this.render();
+    if (requestId === this.statusRequestId && !this.needsCredentials) this.render();
+  }
+
+  private async refreshStatus(): Promise<void> {
+    if (!this._workspaceRoot) return;
+    await this.applyStatusFrom(this._workspaceRoot);
   }
 
   private async handleStageFile(filePath: string): Promise<void> {
@@ -182,12 +197,17 @@ export class GitPanel extends Component {
     this.isPushing = true; this.error = null; this.success = null; this.render();
     try {
       const result = await window.api.gitPush(this._workspaceRoot);
+      this.isPushing = false;
       if (result.success) {
-        this.success = 'Pushed successfully'; await this.refreshStatus();
-        setTimeout(() => { this.success = null; this.render(); }, 3000);
-      } else { this.error = result.error || 'Push failed'; }
-    } catch (_) { this.error = 'Failed to push changes'; }
-    this.isPushing = false; this.render();
+        await this.refreshStatus();
+        this.announceOperation('Push complete');
+      } else {
+        this.announceOperation(result.error || 'Push failed', true);
+      }
+    } catch (_) {
+      this.isPushing = false;
+      this.announceOperation('Push failed', true);
+    }
   }
 
   private async handlePull(): Promise<void> {
@@ -195,12 +215,39 @@ export class GitPanel extends Component {
     this.isPulling = true; this.error = null; this.success = null; this.render();
     try {
       const result = await window.api.gitPull(this._workspaceRoot);
+      this.isPulling = false;
       if (result.success) {
-        this.success = 'Pulled successfully'; await this.refreshStatus();
-        setTimeout(() => { this.success = null; this.render(); }, 3000);
-      } else { this.error = result.error || 'Pull failed'; }
-    } catch (_) { this.error = 'Failed to pull changes'; }
-    this.isPulling = false; this.render();
+        await this.refreshStatus();
+        this.announceOperation('Pull complete');
+      } else {
+        this.announceOperation(result.error || 'Pull failed', true);
+      }
+    } catch (_) {
+      this.isPulling = false;
+      this.announceOperation('Pull failed', true);
+    }
+  }
+
+  private announceOperation(message: string, failed = false): void {
+    if (failed) {
+      this.error = message;
+      this.success = null;
+    } else {
+      this.success = message;
+      this.error = null;
+    }
+    (window as any).__statusBarAPI?.setStatus?.(message);
+    this.render();
+    const shown = message;
+    setTimeout(() => {
+      if (failed) {
+        if (this.error === shown) this.error = null;
+      } else if (this.success === shown) {
+        this.success = null;
+      }
+      this.render();
+      (window as any).__statusBarAPI?.setStatus?.('Ready');
+    }, 5000);
   }
 
   private async handleCredentialSubmit(): Promise<void> {
@@ -238,9 +285,12 @@ export class GitPanel extends Component {
     const stagedFiles = this.gitStatus.files.filter(f => f.staged);
     const unstagedFiles = this.gitStatus.files.filter(f => !f.staged);
 
-    // Header
+    // Header — same bar as the file tree: no divider, spacing instead of a boxed section
     const header = el('div');
-    setStyles(header, { display: 'flex', justifyContent: 'space-between', alignItems: 'center', height: '35px', padding: '0 12px', borderBottom: '1px solid #3e3e42' });
+    setStyles(header, {
+      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+      height: '35px', padding: '0 12px',
+    });
     const branchInfo = el('div', {}, el('span', {}, '\u2387 '));
     setStyles(branchInfo, { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' });
     const branchName = el('span', {}, this.gitStatus.branch || 'detached');
@@ -257,53 +307,55 @@ export class GitPanel extends Component {
     }
     header.append(branchInfo, headerBtns);
 
-    // Commit section
     const commitSection = el('div');
-    setStyles(commitSection, { padding: '16px', paddingTop: '20px', borderBottom: '1px solid #3e3e42' });
+    setStyles(commitSection, { padding: '8px 12px 12px' });
 
     const textarea = document.createElement('textarea');
     textarea.placeholder = 'Commit message (optional)...';
     textarea.value = this.commitMessage;
     textarea.disabled = this.isCommitting || stagedFiles.length === 0;
     setStyles(textarea, {
-      width: '100%', minHeight: '60px', padding: '10px', backgroundColor: '#1e1e1e',
-      color: '#cccccc', border: '1px solid #3e3e42', borderRadius: '4px',
-      fontSize: '12px', fontFamily: 'inherit', resize: 'none', marginBottom: '8px', marginTop: '4px', boxSizing: 'border-box',
+      width: '100%', minHeight: '60px', padding: '10px 12px', backgroundColor: '#2d2d30',
+      color: '#cccccc', border: 'none', borderRadius: '8px',
+      fontSize: '12px', fontFamily: 'inherit', resize: 'none', marginBottom: '10px', boxSizing: 'border-box',
     });
     textarea.addEventListener('input', () => { this.commitMessage = textarea.value; });
 
     const commitActions = el('div');
     setStyles(commitActions, { display: 'flex', gap: '8px', marginBottom: '8px' });
     const commitBtn = this.makeBtn(
-      this.isCommitting ? 'Committing...' : `Commit (${stagedFiles.length})`,
+      this.isCommitting ? 'Committing...' : 'Commit',
       () => this.handleCommit(),
       this.isCommitting || stagedFiles.length === 0
     );
     commitBtn.style.flex = '1';
     const pushBtn = this.makeBtn(
-      this.isPushing ? '...' : `\u2191 Push${this.gitStatus.ahead > 0 ? ` (${this.gitStatus.ahead})` : ''}`,
+      this.isPushing ? '...' : '\u2191 Push',
       () => this.handlePush(),
       this.isPushing || this.gitStatus.ahead === 0
     );
     const pullBtn = this.makeBtn(
-      this.isPulling ? '...' : `\u2193 Pull${this.gitStatus.behind > 0 ? ` (${this.gitStatus.behind})` : ''}`,
+      this.isPulling ? '...' : '\u2193 Pull',
       () => this.handlePull(),
       this.isPulling || this.gitStatus.behind === 0
     );
     commitActions.append(commitBtn, pushBtn, pullBtn);
 
-    // Status message
     const statusContainer = el('div');
     setStyles(statusContainer, { minHeight: '32px', display: 'flex', alignItems: 'center' });
     if (this.needsCredentials) {
       const credContainer = el('div');
-      setStyles(credContainer, { width: '100%', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '6px' });
+      setStyles(credContainer, { width: '100%', padding: '8px 0', display: 'flex', flexDirection: 'column', gap: '6px' });
       const prompt = el('div', {}, this.credentialPrompt);
       setStyles(prompt, { fontSize: '11px', color: '#cccccc', textAlign: 'center' });
       const input = document.createElement('input');
       input.type = 'password'; input.placeholder = this.credentialPlaceholder;
       input.value = this.credentialInput;
-      setStyles(input, { width: '100%', padding: '6px 8px', backgroundColor: '#1e1e1e', color: '#cccccc', border: '1px solid #007acc', borderRadius: '3px', fontSize: '12px', fontFamily: 'inherit', outline: 'none' });
+      setStyles(input, {
+        width: '100%', padding: '8px 12px', backgroundColor: '#2d2d30', color: '#cccccc',
+        border: 'none', borderRadius: '8px', fontSize: '12px', fontFamily: 'inherit', outline: 'none',
+        boxSizing: 'border-box',
+      });
       input.addEventListener('input', () => { this.credentialInput = input.value; });
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); this.handleCredentialSubmit(); }
@@ -316,11 +368,17 @@ export class GitPanel extends Component {
       setTimeout(() => input.focus(), 0);
     } else if (this.error) {
       const msg = el('div', {}, this.error);
-      setStyles(msg, { width: '100%', padding: '8px 0', backgroundColor: '#5a1d1d', color: '#f48771', fontSize: '12px', textAlign: 'center' });
+      setStyles(msg, {
+        width: '100%', padding: '8px 12px', backgroundColor: '#5a1d1d', color: '#f48771',
+        fontSize: '12px', textAlign: 'center', borderRadius: '8px', boxSizing: 'border-box',
+      });
       statusContainer.appendChild(msg);
     } else if (this.success) {
       const msg = el('div', {}, this.success);
-      setStyles(msg, { width: '100%', padding: '8px 0', backgroundColor: '#1e5c1e', color: '#73c991', fontSize: '12px', textAlign: 'center' });
+      setStyles(msg, {
+        width: '100%', padding: '8px 12px', backgroundColor: '#1e5c1e', color: '#73c991',
+        fontSize: '12px', textAlign: 'center', borderRadius: '8px', boxSizing: 'border-box',
+      });
       statusContainer.appendChild(msg);
     }
 
@@ -363,15 +421,18 @@ export class GitPanel extends Component {
 
   private renderFileSection(title: string, files: GitFileStatus[], onAction: (f: GitFileStatus) => void, actionLabel: string, actionTitle: string): HTMLElement {
     const section = el('div');
-    section.style.marginTop = '12px';
-    const titleEl = el('div', {}, `${title} (${files.length})`);
-    setStyles(titleEl, { padding: '4px 12px', fontSize: '11px', fontWeight: '600', color: '#808080', textTransform: 'uppercase' });
+    section.style.marginTop = '4px';
+    const titleEl = el('div', {}, title);
+    setStyles(titleEl, { padding: '4px 12px', fontSize: '11px', fontWeight: '600', color: '#808080', letterSpacing: '0.4px' });
     section.appendChild(titleEl);
 
     for (const file of files) {
       const row = el('div');
-      setStyles(row, { display: 'flex', alignItems: 'center', padding: '4px 12px', fontSize: '12px', cursor: 'pointer' });
-      row.addEventListener('mouseenter', () => { row.style.backgroundColor = '#2a2d2e'; });
+      setStyles(row, {
+        display: 'flex', alignItems: 'center', padding: '4px 10px', margin: '0 6px',
+        fontSize: '12px', cursor: 'pointer', borderRadius: '8px',
+      });
+      row.addEventListener('mouseenter', () => { row.style.backgroundColor = '#2d2d30'; });
       row.addEventListener('mouseleave', () => { row.style.backgroundColor = 'transparent'; });
 
       const statusIcon = el('span', {}, this.getStatusIcon(file.status));
@@ -382,7 +443,10 @@ export class GitPanel extends Component {
 
       const actionBtn = el('button', { type: 'button' }, actionLabel);
       actionBtn.title = actionTitle;
-      setStyles(actionBtn, { background: 'none', border: 'none', color: '#cccccc', fontSize: '14px', cursor: 'pointer', padding: '2px 8px', opacity: '0.7' });
+      setStyles(actionBtn, {
+        background: 'none', border: 'none', color: '#cccccc', fontSize: '14px',
+        cursor: 'pointer', padding: '2px 8px', opacity: '0.7', borderRadius: '8px',
+      });
       actionBtn.addEventListener('click', (e) => { e.stopPropagation(); onAction(file); });
 
       row.append(statusIcon, fileName, actionBtn);
@@ -410,7 +474,10 @@ export class GitPanel extends Component {
   private makeIconBtn(icon: string, title: string, handler: () => void): HTMLElement {
     const btn = el('button', { type: 'button' }, icon);
     btn.title = title;
-    setStyles(btn, { background: 'none', border: 'none', color: '#cccccc', fontSize: '16px', cursor: 'pointer', padding: '4px 8px' });
+    setStyles(btn, {
+      background: 'none', border: 'none', color: '#cccccc', fontSize: '16px',
+      cursor: 'pointer', padding: '4px 8px', borderRadius: '8px',
+    });
     btn.addEventListener('click', handler);
     return btn;
   }
@@ -418,8 +485,8 @@ export class GitPanel extends Component {
   private makeBtn(text: string, handler: () => void, disabled: boolean): HTMLElement {
     const btn = el('button', { type: 'button' }, text);
     setStyles(btn, {
-      padding: '6px 12px', backgroundColor: '#0e639c', color: '#ffffff',
-      border: 'none', borderRadius: '2px', fontSize: '12px', cursor: 'pointer', fontWeight: '500',
+      padding: '6px 14px', backgroundColor: '#0e639c', color: '#ffffff',
+      border: 'none', borderRadius: '8px', fontSize: '12px', cursor: 'pointer', fontWeight: '500',
     });
     if (disabled) { setStyles(btn, { opacity: '0.5', cursor: 'not-allowed' }); btn.setAttribute('disabled', ''); }
     else { btn.addEventListener('click', handler); }

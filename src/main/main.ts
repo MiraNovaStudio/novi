@@ -17,6 +17,13 @@ import { logSuccess, logError as logFSError } from './services/fs-logger';
 import { gitService } from './services/git-service';
 import { gitWatcher } from './services/git-watcher';
 import { gitCredentialHelper } from './services/git-credential-helper';
+import {
+  cacheGitSshPassword,
+  forgetGitSshPassword,
+  gitSshPasswordStatus,
+  saveGitSshPassword,
+  setGitSshPasswordRemember,
+} from './services/git-ssh-secret';
 import { terminalService, DEFAULT_GITBASH_PATH } from './services/terminal-service';
 import type { ShellType } from './services/terminal-service';
 import { workspaceManager } from './services/workspace-service';
@@ -362,6 +369,7 @@ void app.whenReady().then(() => {
 
   // Platform detection
   ipcMain.handle('get-platform', () => process.platform);
+  ipcMain.handle('get-home-directory', () => homedir());
   // The shell terminalService is actually configured to use — the single
   // source of truth (already accounts for the git-bash-not-found fallback),
   // so the renderer never has to re-derive/guess this independently.
@@ -829,12 +837,14 @@ void app.whenReady().then(() => {
   });
 
   ipcMain.handle('git-manual-refresh', async (_e, cwd: string) => {
-    if (!isGitEnabled()) return EMPTY_GIT_STATUS;
     try {
+      if (!isGitEnabled()) return EMPTY_GIT_STATUS;
       return await gitService.getStatus(cwd);
     } catch (error) {
       logError('Failed to manually refresh git status', error as Error);
       throw error;
+    } finally {
+      gitWatcher.endPoll();
     }
   });
 
@@ -842,6 +852,9 @@ void app.whenReady().then(() => {
   ipcMain.handle('git-credential-response', async (_e, response: any) => {
     try {
       console.log('[Git] Credential response received');
+      if (response && !response.cancelled && typeof response.password === 'string' && response.password) {
+        cacheGitSshPassword(response.password);
+      }
       gitCredentialHelper.provideCredentials(response);
       return { success: true };
     } catch (error) {
@@ -850,7 +863,7 @@ void app.whenReady().then(() => {
     }
   });
 
-  // Forward git change events to renderer (only fires on .git/ internal changes)
+  // Forward git change events to renderer (working tree, .git internals, and poll)
   gitWatcher.on('change', (event) => {
     mainWindowRef?.webContents.send('git-change', event);
   });
@@ -1159,6 +1172,14 @@ void app.whenReady().then(() => {
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
   });
+
+  ipcMain.handle('git-ssh-password-status', () => gitSshPasswordStatus());
+  ipcMain.handle('git-ssh-password-save', (_e, password: unknown) => {
+    if (typeof password !== 'string') return { success: false, error: 'Enter a password to save.' };
+    return saveGitSshPassword(password);
+  });
+  ipcMain.handle('git-ssh-password-forget', () => forgetGitSshPassword());
+  ipcMain.handle('git-ssh-password-remember', (_e, enabled: unknown) => setGitSshPasswordRemember(!!enabled));
 
   // terminal-restart IPC removed — shell restart now uses terminalKill + terminalCreate
   // from the renderer side, avoiding session map corruption from async onExit handlers.

@@ -79,6 +79,12 @@ export interface GitCredentialResponse {
   cancelled: boolean;
 }
 
+export interface GitSshPasswordStatus {
+  stored: boolean;
+  remember: boolean;
+  encryptionAvailable: boolean;
+}
+
 declare global {
   // Monaco Editor AMD global
   const monaco: typeof import('monaco-editor');
@@ -89,6 +95,7 @@ declare global {
       toggleDevTools: () => Promise<void>;
       getCommandLineArgs: () => Promise<string[]>;
       getPlatform: () => Promise<string>;
+      getHomeDirectory: () => Promise<string>;
       getShellType: () => Promise<string>;
       checkWslAvailable: () => Promise<boolean>;
       ping: () => Promise<string>;
@@ -161,6 +168,10 @@ declare global {
       terminalKill: (terminalId: string) => Promise<{ success: boolean }>;
       browseForExecutable: () => Promise<string | null>;
       browseForSshKey: () => Promise<string | null>;
+      gitSshPasswordStatus: () => Promise<GitSshPasswordStatus>;
+      gitSshPasswordSave: (password: string) => Promise<{ success: boolean; error?: string }>;
+      gitSshPasswordForget: () => Promise<GitSshPasswordStatus>;
+      gitSshPasswordRemember: (enabled: boolean) => Promise<GitSshPasswordStatus>;
       terminalOnData: (callback: (terminalId: string, data: string) => void) => void;
       terminalRemoveDataListener: () => void;
       terminalOnPwd: (callback: (terminalId: string, pwd: string) => void) => void;

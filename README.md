@@ -140,6 +140,7 @@ Open Settings with `Ctrl+,` or **Novi → Settings**.
 | `keeptabs` | `true` | Restore tabs across sessions |
 | `gitenabled` | `true` | Git status in the file tree and Git panel |
 | `gitSshKey` | empty | SSH private key for Git when `~/.ssh/config` does not set `IdentityFile` for that host |
+| `gitRememberSshPassword` | `false` | Keep the SSH key passphrase after Novi restarts (OS-encrypted, not stored in this file) |
 | `showhiddenfiles` | `false` | Show dotfiles in the file tree |
 | `linenumbers` | `true` | Editor line numbers |
 | `columnbreak` | `false` | Target column marker |
@@ -157,7 +158,7 @@ The private key is chosen in this order:
 2. **Novi → Settings → Git → SSH Key**, chosen with the file picker (`gitSshKey`).
 3. OpenSSH defaults: the ssh-agent, then the usual key files.
 
-A `Host *` block that sets `IdentityFile` counts for every host. If the key has a passphrase and is not already loaded in ssh-agent, Novi asks for it in the Git panel. On Windows the config file is `%USERPROFILE%\.ssh\config`.
+A `Host *` block that sets `IdentityFile` counts for every host. If the key has a passphrase and is not already loaded in ssh-agent, Novi asks for it in the Git panel. **Novi → Settings → Git → Remember SSH key password** stores that passphrase with OS encryption (Windows DPAPI, Linux libsecret) so only this account can decrypt it. Save or overwrite it in Settings, or use Forget Password to delete it. On Windows the config file is `%USERPROFILE%\.ssh\config`.
 
 ---
 

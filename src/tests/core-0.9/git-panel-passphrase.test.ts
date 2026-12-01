@@ -13,19 +13,32 @@ describe('GitPanel SSH passphrase prompt', () => {
   let container: HTMLDivElement;
   let panel: GitPanel;
   let credentialRequest: ((request: { type: string; prompt: string }) => void) | null;
+  let changeHandler: (() => void) | null;
+  let mockApi: {
+    gitStartWatching: jest.Mock;
+    gitStopWatching: jest.Mock;
+    gitOnChange: jest.Mock;
+    gitRemoveChangeListener: jest.Mock;
+    gitManualRefresh: jest.Mock;
+    gitOnCredentialRequest: jest.Mock;
+    gitRemoveCredentialListener: jest.Mock;
+    gitProvideCredentials: jest.Mock;
+  };
 
   beforeEach(() => {
     credentialRequest = null;
-    const mockApi = {
+    changeHandler = null;
+    mockApi = {
       gitStartWatching: jest.fn().mockResolvedValue(undefined),
       gitStopWatching: jest.fn().mockResolvedValue(undefined),
-      gitOnChange: jest.fn(),
+      gitOnChange: jest.fn((cb: () => void) => { changeHandler = cb; }),
       gitRemoveChangeListener: jest.fn(),
       gitManualRefresh: jest.fn(() => Promise.resolve(repoStatus())),
       gitOnCredentialRequest: jest.fn((cb: (request: { type: string; prompt: string }) => void) => {
         credentialRequest = cb;
       }),
       gitRemoveCredentialListener: jest.fn(),
+      gitProvideCredentials: jest.fn().mockResolvedValue(undefined),
     };
     (window as unknown as { api: typeof mockApi }).api = mockApi;
     container = document.createElement('div');
@@ -45,5 +58,32 @@ describe('GitPanel SSH passphrase prompt', () => {
     const input = panel.getElement().querySelector('input[type="password"]') as HTMLInputElement | null;
     expect(panel.getElement().textContent).toContain("Enter passphrase for key '/home/dev/.ssh/id_ed25519':");
     expect(input?.placeholder).toBe('SSH key passphrase');
+  });
+
+  it('sends the typed passphrase to main so it can be cached for this session', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    credentialRequest?.({ type: 'passphrase', prompt: 'Enter passphrase for key:' });
+    const input = panel.getElement().querySelector('input[type="password"]') as HTMLInputElement;
+    input.value = 'session-secret';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockApi.gitProvideCredentials).toHaveBeenCalledWith({
+      password: 'session-secret',
+      cancelled: false,
+    });
+  });
+
+  it('keeps the passphrase field while a status refresh arrives', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    credentialRequest?.({ type: 'passphrase', prompt: 'Enter passphrase for key:' });
+    const input = panel.getElement().querySelector('input[type="password"]') as HTMLInputElement;
+    input.value = 'still-typing';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    changeHandler?.();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const after = panel.getElement().querySelector('input[type="password"]') as HTMLInputElement | null;
+    expect(after).not.toBeNull();
+    expect(after?.value).toBe('still-typing');
   });
 });

@@ -16,7 +16,7 @@
  * workspaceRoot, not whichever root was active when the listener was set up.
  */
 
-import { GitPanel } from '../../renderer/components/GitPanel';
+import { GitPanel, GIT_PANEL_REFRESH_DEBOUNCE_MS } from '../../renderer/components/GitPanel';
 import type { GitStatus } from '../../types/global';
 
 type ChangeHandler = () => void;
@@ -62,7 +62,7 @@ describe('GitPanel git-change listener', () => {
 
   async function fireChangeAndSettle(): Promise<void> {
     changeHandlers.forEach((h) => h());
-    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(GIT_PANEL_REFRESH_DEBOUNCE_MS);
   }
 
   it('registers gitOnChange exactly once across multiple workspaceRoot changes', async () => {
@@ -115,11 +115,29 @@ describe('GitPanel git-change listener', () => {
     mockApi.gitManualRefresh.mockClear();
 
     changeHandlers.forEach((h) => h());
-    await jest.advanceTimersByTimeAsync(400);
+    await jest.advanceTimersByTimeAsync(GIT_PANEL_REFRESH_DEBOUNCE_MS - 50);
     changeHandlers.forEach((h) => h()); // resets the debounce window
-    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(GIT_PANEL_REFRESH_DEBOUNCE_MS);
 
     expect(mockApi.gitManualRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start another status refresh while one is in flight', async () => {
+    let release: ((status: GitStatus) => void) | undefined;
+    mockApi.gitManualRefresh.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+
+    panel = new GitPanel({ workspaceRoot: '/repoA' });
+    panel.mount(container);
+    await jest.advanceTimersByTimeAsync(100);
+    expect(mockApi.gitManualRefresh).toHaveBeenCalledTimes(1);
+
+    await fireChangeAndSettle();
+    expect(mockApi.gitManualRefresh).toHaveBeenCalledTimes(1);
+
+    release?.(makeStatus(true));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockApi.gitManualRefresh).toHaveBeenCalledTimes(2);
   });
 
   it('removes the change listener on destroy', async () => {

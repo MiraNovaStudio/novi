@@ -432,19 +432,20 @@ describe('SettingsTab', () => {
     }
   });
 
-  it('should render novi settings with all three toggles', () => {
+  it('should render novi settings with the session and git toggles', () => {
     tab.section = 'novi';
     const h2 = tab.getElement().querySelector('h2');
     expect(h2?.textContent).toBe('Novi Settings');
     const text = tab.getElement().textContent || '';
     expect(text).toContain('Single File Tree');
-    expect(text).toContain('file tree follows the active terminal');
+    expect(text).toContain('each terminal tab has its own file tree');
     expect(text).toContain('Restore Previous Session');
     expect(text).toContain('restores them on next launch');
     expect(text).toContain('Built-in Git Support');
     expect(text).toContain('Git panel');
+    expect(text).toContain('Remember SSH key password');
     const checkboxes = tab.getElement().querySelectorAll('input[type="checkbox"]');
-    expect(checkboxes.length).toBe(3);
+    expect(checkboxes.length).toBe(4);
   });
 
   it('should switch sections correctly', () => {

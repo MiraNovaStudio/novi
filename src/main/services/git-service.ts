@@ -18,8 +18,24 @@ import { appendFile, mkdir } from 'fs/promises';
 import { Worker } from 'worker_threads';
 import { gitCredentialHelper } from './git-credential-helper.js';
 import { formatSshGitError, isSshRemoteUrl, resolveGitBinary, resolveGitSshCommand, runGit, sshHostFromRemoteUrl } from './git-ssh.js';
+import { cacheGitSshPassword, createPassphraseRequester, getGitSshPassword, rejectGitSshPassword } from './git-ssh-secret.js';
+import { GIT_STATUS_ARGS, parseGitStatusPorcelain } from './git-cli.js';
 
 const EMPTY_STATUS: GitStatus = { isRepo: false, branch: null, files: [], ahead: 0, behind: 0 };
+/** `.git` is present; status files may be empty (clean tree) or unknown after a cancelled scan. */
+const KNOWN_REPO: GitStatus = { isRepo: true, branch: null, files: [], ahead: 0, behind: 0 };
+
+/** True when dir is a git work tree: `.git` exists and contains HEAD (or `.git` is a worktree pointer file). */
+export function isGitRepository(dir: string, exists: (path: string) => boolean = fs.existsSync): boolean {
+  const gitDir = join(dir, '.git');
+  if (!exists(gitDir)) return false;
+  if (exists(join(gitDir, 'HEAD'))) return true;
+  try {
+    return fs.statSync(gitDir).isFile();
+  } catch {
+    return false;
+  }
+}
 
 // Debug flag - set to true to enable verbose git operation logging
 const DEBUG_GIT_OPERATIONS = false;
@@ -41,6 +57,8 @@ export interface GitFileStatus {
 class GitService {
   private logPath: string;
   private activeStatusRequest: { worker: Worker; resolve: (status: GitStatus) => void } | null = null;
+  private statusInFlight: Promise<GitStatus> | null = null;
+  private statusInFlightCwd: string | null = null;
 
   constructor() {
     this.logPath = join(homedir(), '.novi', 'logs', 'git.log');
@@ -80,20 +98,52 @@ class GitService {
   }
 
   /**
-   * Runs the statusMatrix() walk in a worker thread so a huge repository can
-   * never block the main process (menus, IPC, terminal input all stay responsive
-   * regardless of scan duration). Only one scan runs at a time — a new request
-   * (e.g. rapid `cd` in a terminal) terminates the previous one outright rather
-   * than letting it keep burning CPU for a directory we no longer care about.
+   * One status scan at a time. A poll or file-watch tick that arrives while
+   * git status is still running joins the in-flight scan instead of starting
+   * another process. A request for a different directory waits, then runs.
    */
   async getStatus(cwd: string): Promise<GitStatus> {
     // Only operate if .git is directly in the cwd — never walk parents
-    const gitDir = join(cwd, '.git');
-    if (!fs.existsSync(gitDir)) {
+    if (!isGitRepository(cwd)) {
       return EMPTY_STATUS;
     }
 
+    if (this.statusInFlight) {
+      if (this.statusInFlightCwd === cwd) return this.statusInFlight;
+      this.cancelActiveStatus();
+      try {
+        await this.statusInFlight;
+      } catch {
+        // cancelled or failed; start a scan for this directory
+      }
+    }
+
+    const running = this.computeStatus(cwd).finally(() => {
+      if (this.statusInFlight === running) {
+        this.statusInFlight = null;
+        this.statusInFlightCwd = null;
+      }
+    });
+    this.statusInFlight = running;
+    this.statusInFlightCwd = cwd;
+    return running;
+  }
+
+  private computeStatus(cwd: string): Promise<GitStatus> {
     this.cancelActiveStatus();
+
+    const gitBinary = resolveGitBinary();
+    if (gitBinary) {
+      return runGit({ dir: cwd, args: GIT_STATUS_ARGS, gitBinary }).then((result) => {
+        if (result.code === 0) {
+          const status = parseGitStatusPorcelain(result.stdout);
+          void this.log('getStatus', `Branch: ${status.branch}, Files: ${status.files.length}`, true);
+          return status;
+        }
+        void this.log('getStatus', result.stderr || 'git status failed', false);
+        return KNOWN_REPO;
+      });
+    }
 
     return new Promise<GitStatus>((resolve) => {
       const worker = new Worker(join(__dirname, 'git-status-worker.js'), { workerData: { cwd } });
@@ -112,13 +162,13 @@ class GitService {
           settle(msg.status);
         } else {
           void this.log('getStatus', `Error: ${msg.error}`, false);
-          settle(EMPTY_STATUS);
+          settle(KNOWN_REPO);
         }
       });
 
       worker.once('error', (err) => {
         void this.log('getStatus', `Worker error: ${err.message}`, false);
-        settle(EMPTY_STATUS);
+        settle(KNOWN_REPO);
       });
     });
   }
@@ -134,7 +184,7 @@ class GitService {
     const stale = this.activeStatusRequest;
     if (!stale) return;
     this.activeStatusRequest = null;
-    stale.resolve(EMPTY_STATUS);
+    stale.resolve(KNOWN_REPO);
     void stale.worker.terminate();
   }
 
@@ -160,7 +210,7 @@ class GitService {
           args: ['fetch', info.remote, info.branch],
           gitBinary,
           sshCommand: this.sshCommandFor(info.url),
-          requestPassphrase: (prompt) => this.requestSshPassphrase(prompt),
+          requestPassphrase: createPassphraseRequester((prompt) => this.requestSshPassphrase(prompt)),
         });
         return;
       }
@@ -216,10 +266,13 @@ class GitService {
       args,
       gitBinary,
       sshCommand: this.sshCommandFor(remoteUrl),
-      requestPassphrase: (prompt) => this.requestSshPassphrase(prompt),
+      requestPassphrase: createPassphraseRequester((prompt) => this.requestSshPassphrase(prompt)),
     });
     if (result.timedOut || result.code !== 0) {
       const error = formatSshGitError(result, operation);
+      if (/passphrase|permission denied|publickey|authentication/i.test(error)) {
+        rejectGitSshPassword();
+      }
       console.error(`[GitService] ${operation} failed:`, error);
       await this.log(operation, error, false);
       return { success: false, error };
@@ -235,9 +288,13 @@ class GitService {
         console.log(`[GitService] Staging file: ${filePath} in ${root}`);
       }
 
-      // Check if file exists — if not, it's a delete that needs to be staged
+      const gitBinary = resolveGitBinary();
       const fullPath = join(root, filePath);
-      if (fs.existsSync(fullPath)) {
+      if (gitBinary) {
+        const args = fs.existsSync(fullPath) ? ['add', '--', filePath] : ['rm', '--cached', '--', filePath];
+        const result = await runGit({ dir: root, args, gitBinary });
+        if (result.code !== 0) throw new Error(result.stderr || result.stdout || 'git add failed');
+      } else if (fs.existsSync(fullPath)) {
         await git.add({ fs, dir: root, filepath: filePath });
       } else {
         await git.remove({ fs, dir: root, filepath: filePath });
@@ -260,8 +317,13 @@ class GitService {
         console.log(`[GitService] Unstaging file: ${filePath} in ${root}`);
       }
 
-      // Reset the file in the index to match HEAD
-      await git.resetIndex({ fs, dir: root, filepath: filePath });
+      const gitBinary = resolveGitBinary();
+      if (gitBinary) {
+        const result = await runGit({ dir: root, args: ['reset', '-q', '--', filePath], gitBinary });
+        if (result.code !== 0) throw new Error(result.stderr || result.stdout || 'git reset failed');
+      } else {
+        await git.resetIndex({ fs, dir: root, filepath: filePath });
+      }
 
       await this.log('unstageFile', filePath, true);
       return true;
@@ -276,15 +338,24 @@ class GitService {
   async commit(cwd: string, message: string): Promise<{ success: boolean; error?: string }> {
     try {
       const root = await this.findRoot(cwd) || cwd;
-      const name = await git.getConfig({ fs, dir: root, path: 'user.name' }) || 'Unknown';
-      const email = await git.getConfig({ fs, dir: root, path: 'user.email' }) || 'unknown@unknown';
-
-      await git.commit({
-        fs,
-        dir: root,
-        message: message || '',
-        author: { name, email },
-      });
+      const gitBinary = resolveGitBinary();
+      if (gitBinary) {
+        const result = await runGit({
+          dir: root,
+          args: ['commit', '--allow-empty-message', '-m', message || ''],
+          gitBinary,
+        });
+        if (result.code !== 0) throw new Error(result.stderr || result.stdout || 'git commit failed');
+      } else {
+        const name = await git.getConfig({ fs, dir: root, path: 'user.name' }) || 'Unknown';
+        const email = await git.getConfig({ fs, dir: root, path: 'user.email' }) || 'unknown@unknown';
+        await git.commit({
+          fs,
+          dir: root,
+          message: message || '',
+          author: { name, email },
+        });
+      }
 
       await this.log('commit', message ? `Message: "${message}"` : 'Empty message commit', true);
       return { success: true };
@@ -378,8 +449,16 @@ class GitService {
     }
   }
 
+  private httpsPasswordOffered = false;
+
   private async handleAuthRetry(url: string, _cwd: string): Promise<{ username: string; password: string } | { cancel: true }> {
     try {
+      const stored = getGitSshPassword();
+      if (stored && !this.httpsPasswordOffered) {
+        this.httpsPasswordOffered = true;
+        return { username: 'git', password: stored };
+      }
+
       const host = this.extractHost(url);
 
       const credentials = await gitCredentialHelper.requestCredentials({
@@ -392,6 +471,8 @@ class GitService {
         return { cancel: true };
       }
 
+      cacheGitSshPassword(credentials.password);
+      this.httpsPasswordOffered = false;
       return {
         username: credentials.username || 'git',
         password: credentials.password,

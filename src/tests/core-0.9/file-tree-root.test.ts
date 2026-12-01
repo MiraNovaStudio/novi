@@ -1,0 +1,64 @@
+/**
+ * © 2025-2026 MiraNova Studio. All rights reserved.
+ */
+
+import { resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from '../../renderer/components/file-tree-root';
+
+describe('resolveFileTreeDisplayRoot', () => {
+  it('uses the home folder for the welcome screen and when no tab is active', () => {
+    expect(resolveFileTreeDisplayRoot({
+      singleFileTree: false,
+      homeRoot: '/home/project',
+      activeType: null,
+    })).toEqual({ root: '/home/project', isHomeTree: true });
+  });
+
+  it('defaults the home tree to the user home when no folder has been chosen', () => {
+    expect(resolveHomeFileTreeRoot(null, 'C:\\Users\\aeonath')).toBe('C:\\Users\\aeonath');
+    expect(resolveFileTreeDisplayRoot({
+      singleFileTree: false,
+      homeRoot: resolveHomeFileTreeRoot(null, 'C:\\Users\\aeonath'),
+      activeType: null,
+    })).toEqual({ root: 'C:\\Users\\aeonath', isHomeTree: true });
+  });
+
+  it('keeps a chosen home folder instead of the user home', () => {
+    expect(resolveHomeFileTreeRoot('/home/project', 'C:\\Users\\aeonath')).toBe('/home/project');
+  });
+
+  it('uses the home tree for a new or opened editor file with no inherited root', () => {
+    expect(resolveFileTreeDisplayRoot({
+      singleFileTree: false,
+      homeRoot: '/home/project',
+      activeType: 'file',
+    })).toEqual({ root: '/home/project', isHomeTree: true });
+  });
+
+  it('keeps a file tab on the terminal tree it was opened from', () => {
+    expect(resolveFileTreeDisplayRoot({
+      singleFileTree: false,
+      homeRoot: '/home/project',
+      activeType: 'file',
+      fileTabRoot: '/repo/src',
+    })).toEqual({ root: '/repo/src', isHomeTree: false });
+  });
+
+  it('follows the terminal cwd when Single File Tree is off', () => {
+    expect(resolveFileTreeDisplayRoot({
+      singleFileTree: false,
+      homeRoot: '/home/project',
+      activeType: 'terminal',
+      terminalRoot: '/tmp/work',
+    })).toEqual({ root: '/tmp/work', isHomeTree: false });
+  });
+
+  it('uses only the home tree when Single File Tree is on, including terminals', () => {
+    expect(resolveFileTreeDisplayRoot({
+      singleFileTree: true,
+      homeRoot: '/home/project',
+      activeType: 'terminal',
+      terminalRoot: '/tmp/work',
+      fileTabRoot: '/repo/src',
+    })).toEqual({ root: '/home/project', isHomeTree: true });
+  });
+});

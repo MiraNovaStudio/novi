@@ -69,6 +69,10 @@ export class SettingsTab extends Component {
   private keeptabsEnabled = true;
   private gitenabledEnabled = true;
   private gitSshKey = '';
+  private gitRememberSshPassword = false;
+  private gitSshPasswordStored = false;
+  private gitSshPasswordEncryption = true;
+  private gitSshPasswordError = '';
   private wordWrapDefault = false;
   private columnBreakEnabled = false;
   private columnBreakValue = 90;
@@ -148,6 +152,10 @@ export class SettingsTab extends Component {
       this.keeptabsEnabled = (await window.api?.getSetting<boolean>('keeptabs', true)) !== false;
       this.gitenabledEnabled = (await window.api?.getSetting<boolean>('gitenabled', true)) !== false;
       this.gitSshKey = (await window.api?.getSetting<string>('gitSshKey', '')) ?? '';
+      const sshPassword = await window.api?.gitSshPasswordStatus?.();
+      this.gitRememberSshPassword = sshPassword?.remember ?? false;
+      this.gitSshPasswordStored = sshPassword?.stored ?? false;
+      this.gitSshPasswordEncryption = sshPassword?.encryptionAvailable !== false;
       this.wordWrapDefault = !!(await window.api?.getSetting<boolean>('wordwrap', false));
       this.columnBreakEnabled = !!(await window.api?.getSetting<boolean>('columnbreak', false));
       this.columnBreakValue = (await window.api?.getSetting<number>('columnbreakvalue', 90)) ?? 90;
@@ -476,7 +484,7 @@ export class SettingsTab extends Component {
 
     this.contentEl.appendChild(this.createToggleRow(
       'Single File Tree',
-      'When unchecked, the file tree follows the active terminal — each terminal tab tracks its own working directory and the tree updates as you switch tabs. When checked, a single static file tree is shared across all tabs and never changes automatically.',
+      'When unchecked, each terminal tab has its own file tree that follows that shell\'s working directory. The home screen and new editor files use a separate folder you pick. When checked, that home folder is the only file tree — terminals do not change it.',
       this.singlefiletreeEnabled,
       async (enabled) => {
         this.singlefiletreeEnabled = enabled;
@@ -527,6 +535,18 @@ export class SettingsTab extends Component {
     ));
 
     this.contentEl.appendChild(this.createGitSshKeySelector());
+    this.contentEl.appendChild(this.createToggleRow(
+      'Remember SSH key password',
+      'Save the key passphrase so Git push and pull do not ask again after you close Novi. Encrypted with the OS so only this account can read it.',
+      this.gitRememberSshPassword,
+      async (enabled) => {
+        this.gitRememberSshPassword = enabled;
+        const status = await window.api?.gitSshPasswordRemember?.(enabled);
+        this.applyGitSshPasswordStatus(status);
+        this.render();
+      },
+    ));
+    this.contentEl.appendChild(this.createGitSshPasswordControls());
   }
 
   private createGitSshKeySelector(): HTMLElement {
@@ -600,6 +620,174 @@ export class SettingsTab extends Component {
     inputRow.appendChild(input);
     inputRow.appendChild(browseBtn);
     container.appendChild(inputRow);
+    return container;
+  }
+
+  private applyGitSshPasswordStatus(status?: { stored: boolean; remember: boolean; encryptionAvailable: boolean } | null): void {
+    if (!status) return;
+    this.gitSshPasswordStored = status.stored;
+    this.gitRememberSshPassword = status.remember;
+    this.gitSshPasswordEncryption = status.encryptionAvailable;
+  }
+
+  private createGitSshPasswordControls(): HTMLElement {
+    const container = el('div');
+    setStyles(container, {
+      marginBottom: '8px',
+      padding: '12px',
+      backgroundColor: '#252526',
+      borderRadius: '4px',
+      border: '1px solid #3e3e42',
+    });
+
+    const label = el('div', {}, 'SSH Key Password');
+    setStyles(label, {
+      fontSize: '12px',
+      fontWeight: '600',
+      marginBottom: '4px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    container.appendChild(label);
+
+    const hint = el('div', {}, 'Save or overwrite the passphrase here. Novi never shows the stored value. Forget Password clears it from this machine.');
+    setStyles(hint, {
+      fontSize: '11px',
+      color: '#999999',
+      marginBottom: '8px',
+      lineHeight: '1.4',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    container.appendChild(hint);
+
+    const status = el('div', {}, this.gitSshPasswordStored ? 'Password saved' : 'No password saved');
+    setStyles(status, {
+      fontSize: '12px',
+      fontWeight: '500',
+      marginBottom: '8px',
+      color: this.gitSshPasswordStored ? '#89d185' : '#999999',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    container.appendChild(status);
+
+    if (!this.gitSshPasswordEncryption) {
+      const warn = el('div', {}, 'OS encryption is not available, so Novi cannot store the password after you close the app.');
+      setStyles(warn, {
+        fontSize: '11px',
+        color: '#f0ad4e',
+        marginBottom: '8px',
+        lineHeight: '1.4',
+        fontFamily: "'Segoe UI', sans-serif",
+      });
+      container.appendChild(warn);
+    }
+
+    const inputRow = el('div');
+    setStyles(inputRow, { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' });
+
+    const input = el('input', {
+      type: 'password',
+      placeholder: this.gitSshPasswordStored ? 'Enter a new password to overwrite' : 'Enter password',
+      autocomplete: 'new-password',
+    }) as HTMLInputElement;
+    setStyles(input, {
+      flex: '1',
+      minWidth: '160px',
+      padding: '6px 8px',
+      fontSize: '12px',
+      backgroundColor: '#3c3c3c',
+      color: '#cccccc',
+      border: '1px solid #555',
+      borderRadius: '3px',
+      outline: 'none',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    input.addEventListener('focus', () => { input.style.borderColor = '#007acc'; });
+    input.addEventListener('blur', () => { input.style.borderColor = '#555'; });
+
+    const saveBtn = el('button', {}, 'Save Password');
+    setStyles(saveBtn, {
+      padding: '6px 12px',
+      fontSize: '12px',
+      backgroundColor: '#0e639c',
+      color: '#ffffff',
+      border: 'none',
+      borderRadius: '3px',
+      cursor: this.gitSshPasswordEncryption ? 'pointer' : 'default',
+      opacity: this.gitSshPasswordEncryption ? '1' : '0.5',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    saveBtn.addEventListener('mouseenter', () => {
+      if (this.gitSshPasswordEncryption) saveBtn.style.backgroundColor = '#1177bb';
+    });
+    saveBtn.addEventListener('mouseleave', () => { saveBtn.style.backgroundColor = '#0e639c'; });
+
+    const forgetBtn = el('button', {}, 'Forget Password');
+    setStyles(forgetBtn, {
+      padding: '6px 12px',
+      fontSize: '12px',
+      backgroundColor: this.gitSshPasswordStored ? '#5a1d1d' : '#3c3c3c',
+      color: '#ffffff',
+      border: 'none',
+      borderRadius: '3px',
+      cursor: this.gitSshPasswordStored ? 'pointer' : 'default',
+      opacity: this.gitSshPasswordStored ? '1' : '0.5',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+
+    const savePassword = async () => {
+      if (!this.gitSshPasswordEncryption) return;
+      const value = input.value;
+      if (!value) {
+        this.gitSshPasswordError = 'Enter a password to save.';
+        this.render();
+        return;
+      }
+      const result = await window.api?.gitSshPasswordSave?.(value);
+      if (result?.success) {
+        this.gitSshPasswordError = '';
+        this.applyGitSshPasswordStatus(await window.api?.gitSshPasswordStatus?.());
+        this.gitRememberSshPassword = true;
+        this.gitSshPasswordStored = true;
+        this.render();
+        return;
+      }
+      this.gitSshPasswordError = result?.error || 'Could not save the password.';
+      this.render();
+    };
+
+    saveBtn.addEventListener('click', () => { void savePassword(); });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void savePassword();
+      }
+    });
+
+    forgetBtn.addEventListener('click', async () => {
+      if (!this.gitSshPasswordStored) return;
+      const status = await window.api?.gitSshPasswordForget?.();
+      this.gitSshPasswordError = '';
+      this.applyGitSshPasswordStatus(status);
+      this.gitSshPasswordStored = false;
+      this.render();
+    });
+
+    inputRow.appendChild(input);
+    inputRow.appendChild(saveBtn);
+    inputRow.appendChild(forgetBtn);
+    container.appendChild(inputRow);
+
+    if (this.gitSshPasswordError) {
+      const error = el('div', {}, this.gitSshPasswordError);
+      setStyles(error, {
+        fontSize: '11px',
+        color: '#f48771',
+        marginTop: '8px',
+        fontFamily: "'Segoe UI', sans-serif",
+      });
+      container.appendChild(error);
+    }
+
     return container;
   }
 

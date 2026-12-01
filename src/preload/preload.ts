@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   toggleDevTools: () => ipcRenderer.invoke('toggle-devtools'),
   getCommandLineArgs: () => ipcRenderer.invoke('get-command-line-args'),
   getPlatform: () => ipcRenderer.invoke('get-platform'),
+  getHomeDirectory: () => ipcRenderer.invoke('get-home-directory'),
   getShellType: () => ipcRenderer.invoke('get-shell-type'),
   checkWslAvailable: () => ipcRenderer.invoke('check-wsl-available'),
   ping: () => Promise.resolve('pong'),
@@ -134,6 +135,10 @@ contextBridge.exposeInMainWorld('api', {
   terminalKill: (terminalId: string) => ipcRenderer.invoke('terminal-kill', terminalId),
   browseForExecutable: () => ipcRenderer.invoke('browse-for-executable'),
   browseForSshKey: () => ipcRenderer.invoke('browse-for-ssh-key'),
+  gitSshPasswordStatus: () => ipcRenderer.invoke('git-ssh-password-status'),
+  gitSshPasswordSave: (password: string) => ipcRenderer.invoke('git-ssh-password-save', password),
+  gitSshPasswordForget: () => ipcRenderer.invoke('git-ssh-password-forget'),
+  gitSshPasswordRemember: (enabled: boolean) => ipcRenderer.invoke('git-ssh-password-remember', enabled),
   // Terminal event listener (for receiving data from main process)
   terminalOnData: (callback: (terminalId: string, data: string) => void) => {
     // Remove ALL existing listeners first to prevent duplicates
