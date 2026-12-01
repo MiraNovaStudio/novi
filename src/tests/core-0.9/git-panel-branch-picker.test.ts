@@ -36,7 +36,7 @@ describe('GitPanel branch picker', () => {
         current: 'some_really_really_long_branch_name',
         defaultBranch: 'main',
         branches: ['main', 'develop', 'some_really_really_long_branch_name', 'feature/auth-flow'],
-        remotes: ['origin/main', 'origin/only-remote'],
+        remotes: ['origin', 'origin/main', 'origin/only-remote', 'origin/some_really_really_long_branch_name'],
       }),
       gitCheckoutBranch: jest.fn().mockResolvedValue({ success: true }),
       gitCreateBranch: jest.fn().mockResolvedValue({ success: true }),
@@ -102,6 +102,11 @@ describe('GitPanel branch picker', () => {
     expect(text).toContain('Remote branches');
     expect(text).toContain('origin/only-remote');
     expect(text).toContain('origin/main');
+    expect(text).toContain('origin/some_really_really_long_branch_name');
+    const picker = panel.getElement().querySelector('.git-branch-picker') as HTMLElement;
+    const titles = Array.from(picker.querySelectorAll('button span[title]')).map((el) => el.getAttribute('title'));
+    expect(titles).not.toContain('origin');
+    expect(titles).toContain('origin/some_really_really_long_branch_name');
     const remote = Array.from(panel.getElement().querySelectorAll('span')).find((el) => el.title === 'origin/only-remote');
     expect(remote).toBeDefined();
     (remote!.parentElement as HTMLButtonElement).click();

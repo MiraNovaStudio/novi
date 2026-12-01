@@ -139,6 +139,8 @@ export function parseGitRemoteBranchList(output: string): string[] {
   for (const raw of output.split(/\r?\n/)) {
     const name = raw.replace(/^\*\s+/, '').split('->')[0].trim();
     if (!name || name.endsWith('/HEAD')) continue;
+    // Bare remote names like "origin" are not branches and cannot be checked out.
+    if (!parseRemoteTrackingRef(name)) continue;
     if (seen.has(name)) continue;
     seen.add(name);
     names.push(name);

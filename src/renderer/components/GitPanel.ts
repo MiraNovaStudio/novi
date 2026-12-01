@@ -16,6 +16,10 @@ export const GIT_PANEL_REFRESH_DEBOUNCE_MS = 300;
 export const GIT_REMOTE_POLL_MS = 30000;
 /** How long each pull/push status line stays in the panel. */
 export const GIT_PANEL_STATUS_STEP_MS = 3000;
+/** Same dark green as the file-tree + icon when every change is staged. */
+export const GIT_PANEL_STAGED = '#237a46';
+/** Muted dark red for unstaged files — readable, not alarm-red. */
+export const GIT_PANEL_UNSTAGED = '#8a3d3d';
 
 export interface GitPanelConfig {
   workspaceRoot: string | null;
@@ -486,6 +490,17 @@ export class GitPanel extends Component {
       () => this.handlePull(),
       this.isPulling
     );
+    const actionBtnSize: Partial<CSSStyleDeclaration> = {
+      flex: '0 0 84px',
+      width: '84px',
+      minWidth: '84px',
+      boxSizing: 'border-box',
+      textAlign: 'center',
+      whiteSpace: 'nowrap',
+      padding: '6px 8px',
+    };
+    setStyles(pushBtn, actionBtnSize);
+    setStyles(pullBtn, actionBtnSize);
     this.commitActionsEl.append(commitBtn, pushBtn, pullBtn);
 
     clearChildren(this.statusContainerEl);
@@ -541,10 +556,10 @@ export class GitPanel extends Component {
 
     clearChildren(this.filesListEl);
     if (stagedFiles.length > 0) {
-      this.filesListEl.appendChild(this.renderFileSection('STAGED CHANGES', stagedFiles, (f) => this.handleUnstageFile(f.path), '\u2212', 'Unstage'));
+      this.filesListEl.appendChild(this.renderFileSection('STAGED CHANGES', stagedFiles, (f) => this.handleUnstageFile(f.path), '\u2212', 'Unstage', GIT_PANEL_STAGED));
     }
     if (unstagedFiles.length > 0) {
-      this.filesListEl.appendChild(this.renderFileSection('CHANGES', unstagedFiles, (f) => this.handleStageFile(f.path), '+', 'Stage'));
+      this.filesListEl.appendChild(this.renderFileSection('CHANGES', unstagedFiles, (f) => this.handleStageFile(f.path), '+', 'Stage', GIT_PANEL_UNSTAGED));
     }
     if (this.gitStatus.files.length === 0) {
       const noChanges = el('div');
@@ -719,12 +734,12 @@ export class GitPanel extends Component {
       }
     }
 
-    const remotes = this.filterNames(list.remotes ?? []);
+    const remotes = this.filterNames(list.remotes ?? []).filter((name) => name.includes('/'));
     if (remotes.length > 0) {
       this.branchPickerBodyEl.appendChild(this.sectionLabel(`Remote branches (${remotes.length})`));
       const localSet = new Set(list.branches);
       for (const name of remotes) {
-        const short = name.includes('/') ? name.slice(name.indexOf('/') + 1) : name;
+        const short = name.slice(name.indexOf('/') + 1);
         this.branchPickerBodyEl.appendChild(this.branchRow(name, short === current, false, localSet.has(short)));
       }
     }
@@ -859,11 +874,18 @@ export class GitPanel extends Component {
     }
   }
 
-  private renderFileSection(title: string, files: GitFileStatus[], onAction: (f: GitFileStatus) => void, actionLabel: string, actionTitle: string): HTMLElement {
+  private renderFileSection(
+    title: string,
+    files: GitFileStatus[],
+    onAction: (f: GitFileStatus) => void,
+    actionLabel: string,
+    actionTitle: string,
+    accent: string,
+  ): HTMLElement {
     const section = el('div');
     section.style.marginTop = '4px';
     const titleEl = el('div', {}, title);
-    setStyles(titleEl, { padding: '4px 12px', fontSize: '11px', fontWeight: '600', color: '#808080', letterSpacing: '0.4px' });
+    setStyles(titleEl, { padding: '4px 12px', fontSize: '11px', fontWeight: '600', color: accent, letterSpacing: '0.4px' });
     section.appendChild(titleEl);
 
     for (const file of files) {
@@ -876,10 +898,10 @@ export class GitPanel extends Component {
       row.addEventListener('mouseleave', () => { row.style.backgroundColor = 'transparent'; });
 
       const statusIcon = el('span', {}, this.getStatusIcon(file.status));
-      setStyles(statusIcon, { width: '20px', fontWeight: '600', marginRight: '8px', color: this.getStatusColor(file.status) });
+      setStyles(statusIcon, { width: '20px', fontWeight: '600', marginRight: '8px', color: accent });
 
       const fileName = el('span', {}, file.path);
-      setStyles(fileName, { flex: '1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+      setStyles(fileName, { flex: '1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: accent });
 
       const actionBtn = el('button', { type: 'button' }, actionLabel);
       actionBtn.title = actionTitle;
@@ -898,11 +920,6 @@ export class GitPanel extends Component {
   private getStatusIcon(status: GitFileStatus['status']): string {
     const map: Record<string, string> = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', untracked: 'U' };
     return map[status] ?? '?';
-  }
-
-  private getStatusColor(status: GitFileStatus['status']): string {
-    const map: Record<string, string> = { modified: '#e2c08d', added: '#73c991', deleted: '#f48771', renamed: '#4fc1ff', untracked: '#808080' };
-    return map[status] ?? '#cccccc';
   }
 
   private makeBadge(text: string): HTMLElement {

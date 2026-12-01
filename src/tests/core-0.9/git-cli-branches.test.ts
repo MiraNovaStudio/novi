@@ -40,6 +40,13 @@ describe('parseGitRemoteBranchList', () => {
       'origin/develop',
     ]);
   });
+
+  it('drops a bare remote name because it is not a branch', () => {
+    expect(parseGitRemoteBranchList('origin\norigin/main\norigin/dev-core\n')).toEqual([
+      'origin/main',
+      'origin/dev-core',
+    ]);
+  });
 });
 
 describe('parseRemoteTrackingRef', () => {

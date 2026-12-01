@@ -2,7 +2,7 @@
  * © 2025-2026 MiraNova Studio. All rights reserved.
  */
 
-import { GitPanel } from '../../renderer/components/GitPanel';
+import { GitPanel, GIT_PANEL_STAGED, GIT_PANEL_UNSTAGED } from '../../renderer/components/GitPanel';
 import type { GitStatus } from '../../types/global';
 
 function repoStatus(branch = 'main'): GitStatus {
@@ -63,6 +63,66 @@ describe('GitPanel rounded layout', () => {
     const refresh = Array.from(panel.getElement().querySelectorAll('button')).find((b) => b.title === 'Refresh');
     expect(refresh).toBeDefined();
     expect((refresh!.parentElement as HTMLElement).style.flexShrink).toBe('0');
+  });
+
+  it('keeps Push and Pull the same fixed size', async () => {
+    await new Promise((r) => setTimeout(r, 150));
+    const push = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').includes('Push')
+    ) as HTMLButtonElement;
+    const pull = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').includes('Pull')
+    ) as HTMLButtonElement;
+    expect(push.style.width).toBe('84px');
+    expect(pull.style.width).toBe('84px');
+    expect(push.style.minWidth).toBe(pull.style.minWidth);
+    expect(push.style.flex).toBe(pull.style.flex);
+    expect(push.style.padding).toBe(pull.style.padding);
+  });
+
+  it('colors staged files dark green and unstaged files dark red', async () => {
+    panel.destroy();
+    container.remove();
+    const mockApi = {
+      gitStartWatching: jest.fn().mockResolvedValue(undefined),
+      gitStopWatching: jest.fn().mockResolvedValue(undefined),
+      gitOnChange: jest.fn(),
+      gitRemoveChangeListener: jest.fn(),
+      gitManualRefresh: jest.fn(() => Promise.resolve({
+        isRepo: true,
+        branch: 'main',
+        files: [
+          { path: 'staged.ts', status: 'modified', staged: true },
+          { path: 'unstaged.ts', status: 'modified', staged: false },
+        ],
+        ahead: 0,
+        behind: 0,
+      } satisfies GitStatus)),
+    };
+    (window as unknown as { api: typeof mockApi }).api = mockApi;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    panel = new GitPanel({ workspaceRoot: '/repo' });
+    panel.mount(container);
+    await new Promise((r) => setTimeout(r, 150));
+    const staged = Array.from(panel.getElement().querySelectorAll('span')).find((el) =>
+      el.textContent === 'staged.ts'
+    ) as HTMLElement;
+    const unstaged = Array.from(panel.getElement().querySelectorAll('span')).find((el) =>
+      el.textContent === 'unstaged.ts'
+    ) as HTMLElement;
+    expect(GIT_PANEL_STAGED).toBe('#237a46');
+    expect(GIT_PANEL_UNSTAGED).toBe('#8a3d3d');
+    expect(staged.style.color).toBe('rgb(35, 122, 70)');
+    expect(unstaged.style.color).toBe('rgb(138, 61, 61)');
+    const stagedHeader = Array.from(panel.getElement().querySelectorAll('div')).find((el) =>
+      el.textContent === 'STAGED CHANGES'
+    ) as HTMLElement;
+    const unstagedHeader = Array.from(panel.getElement().querySelectorAll('div')).find((el) =>
+      el.textContent === 'CHANGES'
+    ) as HTMLElement;
+    expect(stagedHeader.style.color).toBe('rgb(35, 122, 70)');
+    expect(unstagedHeader.style.color).toBe('rgb(138, 61, 61)');
   });
 
   it('uses rounded action buttons and no hard section borders', async () => {
