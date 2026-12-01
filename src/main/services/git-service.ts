@@ -18,7 +18,7 @@ import { appendFile, mkdir } from 'fs/promises';
 import { Worker } from 'worker_threads';
 import { gitCredentialHelper } from './git-credential-helper.js';
 import { formatSshGitError, gitBinaryNearShell, isSshRemoteUrl, resolveGitBinary, resolveGitSshCommand, runGit, sshHostFromRemoteUrl } from './git-ssh.js';
-import { cacheGitSshPassword, createPassphraseRequester, getGitSshPassword, rejectGitSshPassword } from './git-ssh-secret.js';
+import { cacheGitSshPassword, createPassphraseRequester, createSilentPassphraseRequester, getGitSshPassword, rejectGitSshPassword } from './git-ssh-secret.js';
 import {
   GIT_BRANCH_CURRENT_ARGS,
   GIT_BRANCH_LIST_ARGS,
@@ -271,7 +271,7 @@ class GitService {
           args: ['fetch', '--prune', info.remote],
           gitBinary,
           sshCommand: this.sshCommandFor(info.url),
-          requestPassphrase: createPassphraseRequester((prompt) => this.requestSshPassphrase(prompt)),
+          requestPassphrase: getGitSshPassword() ? createSilentPassphraseRequester() : undefined,
         });
         return;
       }
@@ -305,8 +305,10 @@ class GitService {
   private findGitBinary(): string | null {
     const found = resolveGitBinary();
     if (found) return found;
-    const shellPath = getSetting<string>('shellPath', '') || '';
-    return gitBinaryNearShell(shellPath);
+    const shellPath = getSetting<string>('shellPath', '')
+      || 'C:\\Program Files\\Git\\bin\\bash.exe';
+    return gitBinaryNearShell(shellPath)
+      || gitBinaryNearShell('C:\\Program Files\\Git\\git-bash.exe');
   }
 
   private sshCommandFor(url: string): string | undefined {

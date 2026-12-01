@@ -138,7 +138,7 @@
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^5.5.0",
     "chokidar": "^4.0.3",
-    "isomorphic-git": "^1.37.2",
+    "isomorphic-git": "^1.44.19",
     "monaco-editor": "^0.54.0",
     "monaco-textmate": "^3.0.1",
     "monaco-vim": "^0.4.4",

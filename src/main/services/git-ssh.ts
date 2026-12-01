@@ -348,7 +348,9 @@ function runGitOnPty(options: {
 }): Promise<GitCommandResult> {
   const requestPassphrase = options.requestPassphrase;
   const timeoutMs = options.timeoutMs ?? 300_000;
-  const enter = process.platform === 'win32' ? '\r' : '\n';
+  // ConPTY on Windows often needs CRLF; a lone CR can leave OpenSSH waiting
+  // and Novi then shows the Git-panel prompt even when the password is saved.
+  const enter = process.platform === 'win32' ? '\r\n' : '\n';
 
   return openGitPty(options).then((term) => new Promise<GitCommandResult>((resolve) => {
     let output = '';
@@ -356,6 +358,7 @@ function runGitOnPty(options: {
     let settled = false;
     let cancelled = false;
     let asking = false;
+    let ignorePromptUntil = 0;
     let timer: ReturnType<typeof setTimeout>;
 
     const finish = (result: GitCommandResult) => {
@@ -375,6 +378,10 @@ function runGitOnPty(options: {
 
     const scan = () => {
       if (asking || settled || !requestPassphrase) return;
+      if (Date.now() < ignorePromptUntil) {
+        if (sshPassphrasePrompt(pending)) pending = '';
+        return;
+      }
       const prompt = sshPassphrasePrompt(pending);
       if (!prompt) return;
       asking = true;
@@ -389,8 +396,11 @@ function runGitOnPty(options: {
           return;
         }
         term.write(secret + enter);
+        // ConPTY often reprints the same prompt after we submit. Ignore that
+        // echo so a saved password is not followed by a Git-panel ask.
+        ignorePromptUntil = Date.now() + 500;
         armTimer();
-        scan();
+        setTimeout(() => { if (!settled && !asking) scan(); }, 520);
       }).catch(() => {
         asking = false;
         cancelled = true;

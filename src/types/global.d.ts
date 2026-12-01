@@ -92,6 +92,7 @@ export interface GitSshPasswordStatus {
   stored: boolean;
   remember: boolean;
   encryptionAvailable: boolean;
+  unreadable?: boolean;
 }
 
 declare global {

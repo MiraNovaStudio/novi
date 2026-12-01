@@ -2,7 +2,7 @@
  * © 2025-2026 MiraNova Studio. All rights reserved.
  */
 
-import { GitPanel } from '../../renderer/components/GitPanel';
+import { GitPanel, GIT_PANEL_REFRESH_DEBOUNCE_MS } from '../../renderer/components/GitPanel';
 import type { GitStatus } from '../../types/global';
 
 function repoStatus(): GitStatus {
@@ -20,6 +20,7 @@ describe('GitPanel SSH passphrase prompt', () => {
     gitOnChange: jest.Mock;
     gitRemoveChangeListener: jest.Mock;
     gitManualRefresh: jest.Mock;
+    gitFetch: jest.Mock;
     gitOnCredentialRequest: jest.Mock;
     gitRemoveCredentialListener: jest.Mock;
     gitProvideCredentials: jest.Mock;
@@ -34,6 +35,7 @@ describe('GitPanel SSH passphrase prompt', () => {
       gitOnChange: jest.fn((cb: () => void) => { changeHandler = cb; }),
       gitRemoveChangeListener: jest.fn(),
       gitManualRefresh: jest.fn(() => Promise.resolve(repoStatus())),
+      gitFetch: jest.fn(() => new Promise(() => {})),
       gitOnCredentialRequest: jest.fn((cb: (request: { type: string; prompt: string }) => void) => {
         credentialRequest = cb;
       }),
@@ -83,7 +85,42 @@ describe('GitPanel SSH passphrase prompt', () => {
     changeHandler?.();
     await new Promise((resolve) => setTimeout(resolve, 350));
     const after = panel.getElement().querySelector('input[type="password"]') as HTMLInputElement | null;
-    expect(after).not.toBeNull();
+    expect(after).toBe(input);
     expect(after?.value).toBe('still-typing');
+  });
+
+  it('refreshes the file list from git status while the passphrase prompt is open', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    credentialRequest?.({ type: 'passphrase', prompt: 'Enter passphrase for key:' });
+    const input = panel.getElement().querySelector('input[type="password"]') as HTMLInputElement;
+    input.value = 'still-typing';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+
+    mockApi.gitManualRefresh.mockResolvedValue({
+      isRepo: true,
+      branch: 'main',
+      files: [{ path: 'deploy.sh', status: 'modified', staged: false }],
+      ahead: 1,
+      behind: 0,
+    });
+    changeHandler?.();
+    await new Promise((resolve) => setTimeout(resolve, GIT_PANEL_REFRESH_DEBOUNCE_MS + 40));
+
+    expect(panel.getElement().textContent).toContain('deploy.sh');
+    const after = panel.getElement().querySelector('input[type="password"]') as HTMLInputElement;
+    expect(after).toBe(input);
+    expect(after.value).toBe('still-typing');
+  });
+
+  it('does not start another remote fetch while the passphrase prompt is open', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const fetchesBeforePrompt = mockApi.gitFetch.mock.calls.length;
+    credentialRequest?.({ type: 'passphrase', prompt: 'Enter passphrase for key:' });
+    const refresh = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
+      b.getAttribute('title') === 'Refresh'
+    );
+    refresh?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockApi.gitFetch.mock.calls.length).toBe(fetchesBeforePrompt);
   });
 });

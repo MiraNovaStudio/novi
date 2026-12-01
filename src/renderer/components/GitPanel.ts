@@ -73,6 +73,9 @@ export class GitPanel extends Component {
   private commitTextarea: HTMLTextAreaElement | null = null;
   private commitActionsEl: HTMLElement | null = null;
   private statusContainerEl: HTMLElement | null = null;
+  private credentialBoxEl: HTMLElement | null = null;
+  private credentialPromptEl: HTMLElement | null = null;
+  private credentialInputEl: HTMLInputElement | null = null;
   private filesListEl: HTMLElement | null = null;
   private emptyEl: HTMLElement | null = null;
 
@@ -115,6 +118,7 @@ export class GitPanel extends Component {
           : 'Password or Personal Access Token';
         this.needsCredentials = true;
         this.credentialInput = '';
+        if (this.credentialInputEl) this.credentialInputEl.value = '';
         this.error = null;
         this.render();
       });
@@ -198,7 +202,7 @@ export class GitPanel extends Component {
         if (current) void this.applyStatusFrom(current);
       }
     }
-    if (requestId === this.statusRequestId && !this.needsCredentials) this.render();
+    if (requestId === this.statusRequestId) this.render();
   }
 
   private async refreshStatus(): Promise<void> {
@@ -216,6 +220,7 @@ export class GitPanel extends Component {
   private async refreshRemote(): Promise<void> {
     const root = this._workspaceRoot;
     if (!root || !window.api?.gitFetch || this.remoteFetchInFlight) return;
+    if (this.needsCredentials || this.isPushing || this.isPulling) return;
     this.remoteFetchInFlight = true;
     try {
       await window.api.gitFetch(root);
@@ -341,6 +346,7 @@ export class GitPanel extends Component {
     try { await window.api.gitProvideCredentials({ password: this.credentialInput, cancelled: false }); }
     catch (_) {}
     this.needsCredentials = false; this.credentialInput = '';
+    if (this.credentialInputEl) this.credentialInputEl.value = '';
     this.render();
   }
 
@@ -349,6 +355,7 @@ export class GitPanel extends Component {
       try { await window.api.gitProvideCredentials({ cancelled: true }); } catch (_) {}
     }
     this.needsCredentials = false; this.credentialInput = '';
+    if (this.credentialInputEl) this.credentialInputEl.value = '';
     this.error = 'Authentication cancelled';
     this.render();
     setTimeout(() => { this.error = null; this.render(); }, 3000);
@@ -416,9 +423,34 @@ export class GitPanel extends Component {
     this.statusContainerEl = el('div');
     setStyles(this.statusContainerEl, { minHeight: '32px', display: 'flex', alignItems: 'center' });
 
+    this.credentialPromptEl = el('div');
+    setStyles(this.credentialPromptEl, { fontSize: '11px', color: '#cccccc', textAlign: 'center' });
+    this.credentialInputEl = document.createElement('input');
+    this.credentialInputEl.type = 'password';
+    setStyles(this.credentialInputEl, {
+      width: '100%', padding: '8px 12px', backgroundColor: '#2d2d30', color: '#cccccc',
+      border: 'none', borderRadius: '8px', fontSize: '12px', fontFamily: 'inherit', outline: 'none',
+      boxSizing: 'border-box',
+    });
+    this.credentialInputEl.addEventListener('input', () => {
+      this.credentialInput = this.credentialInputEl!.value;
+    });
+    this.credentialInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); void this.handleCredentialSubmit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); void this.handleCredentialCancel(); }
+    });
+    const credHint = el('div', {}, 'Press Enter to submit, Escape to cancel');
+    setStyles(credHint, { fontSize: '10px', color: '#808080', textAlign: 'center' });
+    this.credentialBoxEl = el('div');
+    setStyles(this.credentialBoxEl, {
+      width: '100%', padding: '8px 0', display: 'flex', flexDirection: 'column', gap: '6px',
+    });
+    this.credentialBoxEl.append(this.credentialPromptEl, this.credentialInputEl, credHint);
+
     commitSection.append(this.commitTextarea, this.commitActionsEl, this.statusContainerEl);
 
     this.filesListEl = el('div');
+    this.filesListEl.className = 'git-panel-scroll';
     setStyles(this.filesListEl, { flex: '1', overflow: 'auto' });
 
     this.repoLayoutEl = el('div');
@@ -508,31 +540,22 @@ export class GitPanel extends Component {
     setStyles(pullBtn, actionBtnSize);
     this.commitActionsEl.append(commitBtn, pushBtn, pullBtn);
 
-    clearChildren(this.statusContainerEl);
-    if (this.needsCredentials) {
-      const credContainer = el('div');
-      setStyles(credContainer, { width: '100%', padding: '8px 0', display: 'flex', flexDirection: 'column', gap: '6px' });
-      const prompt = el('div', {}, this.credentialPrompt);
-      setStyles(prompt, { fontSize: '11px', color: '#cccccc', textAlign: 'center' });
-      const input = document.createElement('input');
-      input.type = 'password'; input.placeholder = this.credentialPlaceholder;
-      input.value = this.credentialInput;
-      setStyles(input, {
-        width: '100%', padding: '8px 12px', backgroundColor: '#2d2d30', color: '#cccccc',
-        border: 'none', borderRadius: '8px', fontSize: '12px', fontFamily: 'inherit', outline: 'none',
-        boxSizing: 'border-box',
-      });
-      input.addEventListener('input', () => { this.credentialInput = input.value; });
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); this.handleCredentialSubmit(); }
-        else if (e.key === 'Escape') { e.preventDefault(); this.handleCredentialCancel(); }
-      });
-      const hint = el('div', {}, 'Press Enter to submit, Escape to cancel');
-      setStyles(hint, { fontSize: '10px', color: '#808080', textAlign: 'center' });
-      credContainer.append(prompt, input, hint);
-      this.statusContainerEl.appendChild(credContainer);
-      if (!typing) setTimeout(() => input.focus(), 0);
+    if (this.needsCredentials && this.credentialBoxEl && this.credentialPromptEl && this.credentialInputEl) {
+      this.credentialPromptEl.textContent = this.credentialPrompt;
+      this.credentialInputEl.placeholder = this.credentialPlaceholder;
+      if (document.activeElement !== this.credentialInputEl) {
+        this.credentialInputEl.value = this.credentialInput;
+      }
+      if (this.statusContainerEl.firstChild !== this.credentialBoxEl) {
+        clearChildren(this.statusContainerEl);
+        this.statusContainerEl.appendChild(this.credentialBoxEl);
+      }
+      if (!typing && document.activeElement !== this.credentialInputEl) {
+        const input = this.credentialInputEl;
+        setTimeout(() => input.focus(), 0);
+      }
     } else if (this.error) {
+      clearChildren(this.statusContainerEl);
       const msg = el('div', {}, this.error);
       setStyles(msg, {
         width: '100%', padding: '8px 12px', backgroundColor: '#5a1d1d', color: '#f48771',
@@ -540,6 +563,7 @@ export class GitPanel extends Component {
       });
       this.statusContainerEl.appendChild(msg);
     } else if (this.success) {
+      clearChildren(this.statusContainerEl);
       const msg = el('div', {}, this.success);
       setStyles(msg, {
         width: '100%', padding: '8px 12px', backgroundColor: '#1e5c1e', color: '#73c991',
@@ -547,6 +571,7 @@ export class GitPanel extends Component {
       });
       this.statusContainerEl.appendChild(msg);
     } else if (this.isPushing || this.isPulling) {
+      clearChildren(this.statusContainerEl);
       const row = el('div');
       setStyles(row, {
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
@@ -557,6 +582,8 @@ export class GitPanel extends Component {
       setStyles(label, { fontSize: '12px', color: '#cccccc' });
       row.appendChild(label);
       this.statusContainerEl.appendChild(row);
+    } else {
+      clearChildren(this.statusContainerEl);
     }
 
     clearChildren(this.filesListEl);
@@ -673,6 +700,7 @@ export class GitPanel extends Component {
     searchWrap.appendChild(searchBox);
 
     this.branchPickerBodyEl = el('div');
+    this.branchPickerBodyEl.className = 'git-panel-scroll';
     setStyles(this.branchPickerBodyEl, { flex: '1', overflow: 'auto', minHeight: '0' });
 
     this.branchPickerCreateEl = el('div');

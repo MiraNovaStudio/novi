@@ -8,6 +8,7 @@ const mockStatus = {
   stored: false,
   remember: false,
   encryptionAvailable: true,
+  unreadable: false,
 };
 
 const mockApi = {
@@ -47,6 +48,7 @@ describe('Settings Git SSH password', () => {
     mockStatus.stored = false;
     mockStatus.remember = false;
     mockStatus.encryptionAvailable = true;
+    mockStatus.unreadable = false;
     tab = new SettingsTab();
     tab.mount(container);
     tab.section = 'novi';
@@ -94,6 +96,19 @@ describe('Settings Git SSH password', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(mockApi.gitSshPasswordForget).toHaveBeenCalled();
     expect(gitText()).toContain('No password saved');
+  });
+
+  it('asks to save again when a stored password cannot be read', async () => {
+    mockStatus.stored = false;
+    mockStatus.remember = true;
+    mockStatus.unreadable = true;
+    mockApi.gitSshPasswordStatus.mockResolvedValue({ ...mockStatus });
+    tab.destroy();
+    tab = new SettingsTab();
+    tab.mount(container);
+    tab.section = 'novi';
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gitText()).toContain('Novi cannot read it');
   });
 
   it('toggles Remember SSH key password', async () => {

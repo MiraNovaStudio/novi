@@ -31,6 +31,7 @@ const mockSsh = {
 jest.mock('../../main/settings', () => ({ getSetting: jest.fn(() => '') }));
 jest.mock('../../main/services/git-ssh', () => mockSsh);
 
+import { GIT_STATUS_ARGS } from '../../main/services/git-cli';
 import { gitService } from '../../main/services/git-service';
 
 function gitOk(stdout: string) {
@@ -105,6 +106,23 @@ describe('GitService.createBranch', () => {
     await expect(gitService.createBranch('/repo', 'feature/new-ui')).resolves.toEqual({ success: true });
     expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
       args: ['switch', '-c', 'feature/new-ui'],
+    }));
+  });
+});
+
+describe('GitService.getStatus', () => {
+  it('parses porcelain from git.exe instead of walking the tree in a worker', async () => {
+    mockSsh.runGit.mockResolvedValue(gitOk('## main...origin/main [ahead 1]\n M src/main.ts\n'));
+    await expect(gitService.getStatus('/repo')).resolves.toEqual({
+      isRepo: true,
+      branch: 'main',
+      files: [{ path: 'src/main.ts', status: 'modified', staged: false }],
+      ahead: 1,
+      behind: 0,
+    });
+    expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
+      dir: '/repo',
+      args: GIT_STATUS_ARGS,
     }));
   });
 });

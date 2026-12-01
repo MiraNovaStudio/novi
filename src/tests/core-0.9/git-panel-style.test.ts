@@ -2,6 +2,8 @@
  * © 2025-2026 MiraNova Studio. All rights reserved.
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { GitPanel, GIT_PANEL_STAGED, GIT_PANEL_UNSTAGED, GIT_PANEL_ACTION_MIN_WIDTH } from '../../renderer/components/GitPanel';
 import type { GitStatus } from '../../types/global';
 
@@ -132,6 +134,16 @@ describe('GitPanel rounded layout', () => {
     ) as HTMLElement;
     expect(stagedHeader.style.color).toBe('rgb(35, 122, 70)');
     expect(unstagedHeader.style.color).toBe('rgb(138, 61, 61)');
+  });
+
+  it('uses the same overlay scrollbar as the file tree', async () => {
+    await new Promise((r) => setTimeout(r, 150));
+    const scroller = panel.getElement().querySelector('.git-panel-scroll') as HTMLElement;
+    expect(scroller).toBeTruthy();
+    expect(scroller.style.overflow).toBe('auto');
+    const html = readFileSync(join(__dirname, '..', '..', 'renderer', 'index.html'), 'utf-8');
+    expect(html).toContain('.git-panel-scroll::-webkit-scrollbar');
+    expect(html).toContain('.file-tree-scroll::-webkit-scrollbar');
   });
 
   it('uses rounded action buttons and no hard section borders', async () => {

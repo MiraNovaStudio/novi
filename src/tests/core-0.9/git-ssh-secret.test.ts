@@ -8,6 +8,7 @@ import {
   clearGitSshPasswordMemoryForTests,
   configureGitSshSecret,
   createPassphraseRequester,
+  createSilentPassphraseRequester,
   forgetGitSshPassword,
   getGitSshPassword,
   gitSshPasswordStatus,
@@ -69,7 +70,7 @@ describe('git SSH password store', () => {
     configureGitSshSecret({ crypto: memoryCrypto(), io, remember: rememberFlag() });
 
     expect(saveGitSshPassword('s3cret')).toEqual({ success: true });
-    expect(gitSshPasswordStatus()).toEqual({ stored: true, remember: true, encryptionAvailable: true });
+    expect(gitSshPasswordStatus()).toEqual({ stored: true, remember: true, encryptionAvailable: true, unreadable: false });
     expect(io.files.get(join('/userdata', 'git-ssh-passphrase'))?.toString()).toBe('enc:s3cret');
 
     clearGitSshPasswordMemoryForTests();
@@ -88,7 +89,7 @@ describe('git SSH password store', () => {
     const io = memoryIo();
     configureGitSshSecret({ crypto: memoryCrypto(), io, remember: rememberFlag() });
     saveGitSshPassword('s3cret');
-    expect(forgetGitSshPassword()).toEqual({ stored: false, remember: true, encryptionAvailable: true });
+    expect(forgetGitSshPassword()).toEqual({ stored: false, remember: true, encryptionAvailable: true, unreadable: false });
     expect(getGitSshPassword()).toBeNull();
     expect(io.files.size).toBe(0);
   });
@@ -117,25 +118,41 @@ describe('git SSH password store', () => {
     const result = saveGitSshPassword('s3cret');
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/encryption/i);
-    expect(gitSshPasswordStatus().stored).toBe(false);
+    expect(gitSshPasswordStatus()).toEqual({ stored: false, remember: true, encryptionAvailable: false, unreadable: false });
   });
 
   it('does not save an empty password', () => {
     configureGitSshSecret({ crypto: memoryCrypto(), io: memoryIo(), remember: rememberFlag() });
     expect(saveGitSshPassword('')).toEqual({ success: false, error: 'Enter a password to save.' });
   });
+
+  it('does not report Password saved when the file cannot be decrypted', () => {
+    const io = memoryIo();
+    configureGitSshSecret({ crypto: memoryCrypto(), io, remember: rememberFlag(true) });
+    io.files.set(join('/userdata', 'git-ssh-passphrase'), Buffer.from('not-encrypted'));
+    expect(gitSshPasswordStatus()).toEqual({ stored: false, remember: true, encryptionAvailable: true, unreadable: true });
+    expect(getGitSshPassword()).toBeNull();
+  });
+
+  it('loads the encrypted file even after a restart with Remember already on', () => {
+    const io = memoryIo();
+    configureGitSshSecret({ crypto: memoryCrypto(), io, remember: rememberFlag(true) });
+    io.files.set(join('/userdata', 'git-ssh-passphrase'), Buffer.from('enc:s3cret'));
+    expect(getGitSshPassword()).toBe('s3cret');
+    expect(gitSshPasswordStatus().stored).toBe(true);
+  });
 });
 
 describe('createPassphraseRequester', () => {
-  it('uses the stored password once, then asks if OpenSSH prompts again', async () => {
+  it('keeps using the saved password and never asks the Git panel for it', async () => {
     configureGitSshSecret({ crypto: memoryCrypto(), io: memoryIo(), remember: rememberFlag() });
     saveGitSshPassword('stored');
     const askUser = jest.fn(async () => 'typed');
     const request = createPassphraseRequester(askUser);
 
     await expect(request('first')).resolves.toBe('stored');
-    await expect(request('again')).resolves.toBe('typed');
-    expect(askUser).toHaveBeenCalledTimes(1);
+    await expect(request('again')).resolves.toBe('stored');
+    expect(askUser).not.toHaveBeenCalled();
   });
 
   it('stops auto-filling after SSH rejects the session password', async () => {
@@ -154,5 +171,12 @@ describe('createPassphraseRequester', () => {
     await expect(createPassphraseRequester(askUser)('push')).resolves.toBe('typed');
     await expect(createPassphraseRequester(askUser)('fetch')).resolves.toBe('typed');
     expect(askUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('never asks the user on a silent fetch', async () => {
+    configureGitSshSecret({ crypto: memoryCrypto(), io: memoryIo(), remember: rememberFlag(false) });
+    await expect(createSilentPassphraseRequester()('Enter passphrase for key:')).resolves.toBeNull();
+    cacheGitSshPassword('session-secret');
+    await expect(createSilentPassphraseRequester()('Enter passphrase for key:')).resolves.toBe('session-secret');
   });
 });

@@ -35,6 +35,16 @@ jest.mock('../../main/settings', () => ({
   getSetting: jest.fn(() => ''),
 }));
 
+const mockGetGitSshPassword = jest.fn((): string | null => null);
+
+jest.mock('../../main/services/git-ssh-secret', () => ({
+  cacheGitSshPassword: jest.fn(),
+  getGitSshPassword: () => mockGetGitSshPassword(),
+  rejectGitSshPassword: jest.fn(),
+  createSilentPassphraseRequester: () => async () => mockGetGitSshPassword(),
+  createPassphraseRequester: (askUser: (prompt: string) => Promise<string | null>) => askUser,
+}));
+
 jest.mock('../../main/services/git-ssh', () => mockSsh);
 
 import { gitService } from '../../main/services/git-service';
@@ -51,6 +61,7 @@ function remote(url: string): void {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockGetGitSshPassword.mockReturnValue(null);
   mockSsh.resolveGitBinary.mockReturnValue('/usr/bin/git');
   mockSsh.runGit.mockResolvedValue({ code: 0, stdout: '', stderr: '', timedOut: false });
 });
@@ -116,7 +127,20 @@ describe('GitService SSH remotes', () => {
     expect(mockSsh.runGit).toHaveBeenCalledWith(expect.objectContaining({
       dir: '/repo',
       args: ['fetch', '--prune', 'origin'],
+      requestPassphrase: undefined,
     }));
+  });
+
+  it('reuses a stored passphrase on fetch and never asks the user', async () => {
+    remote('git@github.com:example/repo.git');
+    mockGetGitSshPassword.mockReturnValue('session-secret');
+    mockSsh.runGit.mockImplementation(async ({ requestPassphrase }: { requestPassphrase?: (prompt: string) => Promise<string | null> }) => {
+      expect(requestPassphrase).toEqual(expect.any(Function));
+      await expect(requestPassphrase!('Enter passphrase for key:')).resolves.toBe('session-secret');
+      return { code: 0, stdout: '', stderr: '', timedOut: false };
+    });
+
+    await gitService.fetch('/repo');
   });
 
   it('keeps https remotes on isomorphic-git', async () => {

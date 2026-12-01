@@ -194,7 +194,7 @@ describe('runGit', () => {
     pty.emitData("Enter passphrase for key '/home/dev/.ssh/id_ed25519': ");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(requestPassphrase).toHaveBeenCalledWith("Enter passphrase for key '/home/dev/.ssh/id_ed25519':");
-    expect(pty.written).toBe(process.platform === 'win32' ? 's3cret\r' : 's3cret\n');
+    expect(pty.written).toBe(process.platform === 'win32' ? 's3cret\r\n' : 's3cret\n');
     pty.emitExit(0);
     await expect(pending).resolves.toMatchObject({ code: 0 });
   });
@@ -217,6 +217,27 @@ describe('runGit', () => {
     const result = await pending;
     expect(result.stderr).toBe('Authentication cancelled');
     expect(formatSshGitError(result, 'push')).toBe('Authentication cancelled');
+  });
+
+  it('does not ask again when ConPTY reprints the same passphrase prompt', async () => {
+    const pty = new FakePty();
+    const requestPassphrase = jest.fn(async () => 's3cret');
+    const pending = runGit({
+      dir: '/repo',
+      args: ['push', 'origin', 'main'],
+      gitBinary: '/usr/bin/git',
+      requestPassphrase,
+      ptySpawn: () => pty,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pty.emitData("Enter passphrase for key '/home/dev/.ssh/id_ed25519': ");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pty.emitData("Enter passphrase for key '/home/dev/.ssh/id_ed25519': ");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(requestPassphrase).toHaveBeenCalledTimes(1);
+    pty.emitExit(0);
+    await expect(pending).resolves.toMatchObject({ code: 0 });
   });
 });
 

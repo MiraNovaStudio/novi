@@ -72,6 +72,7 @@ export class SettingsTab extends Component {
   private gitRememberSshPassword = false;
   private gitSshPasswordStored = false;
   private gitSshPasswordEncryption = true;
+  private gitSshPasswordUnreadable = false;
   private gitSshPasswordError = '';
   private wordWrapDefault = false;
   private columnBreakEnabled = false;
@@ -156,6 +157,7 @@ export class SettingsTab extends Component {
       this.gitRememberSshPassword = sshPassword?.remember ?? false;
       this.gitSshPasswordStored = sshPassword?.stored ?? false;
       this.gitSshPasswordEncryption = sshPassword?.encryptionAvailable !== false;
+      this.gitSshPasswordUnreadable = sshPassword?.unreadable === true;
       this.wordWrapDefault = !!(await window.api?.getSetting<boolean>('wordwrap', false));
       this.columnBreakEnabled = !!(await window.api?.getSetting<boolean>('columnbreak', false));
       this.columnBreakValue = (await window.api?.getSetting<number>('columnbreakvalue', 90)) ?? 90;
@@ -623,11 +625,12 @@ export class SettingsTab extends Component {
     return container;
   }
 
-  private applyGitSshPasswordStatus(status?: { stored: boolean; remember: boolean; encryptionAvailable: boolean } | null): void {
+  private applyGitSshPasswordStatus(status?: { stored: boolean; remember: boolean; encryptionAvailable: boolean; unreadable?: boolean } | null): void {
     if (!status) return;
     this.gitSshPasswordStored = status.stored;
     this.gitRememberSshPassword = status.remember;
     this.gitSshPasswordEncryption = status.encryptionAvailable;
+    this.gitSshPasswordUnreadable = status.unreadable === true;
   }
 
   private createGitSshPasswordControls(): HTMLElement {
@@ -668,6 +671,18 @@ export class SettingsTab extends Component {
       fontFamily: "'Segoe UI', sans-serif",
     });
     container.appendChild(status);
+
+    if (this.gitSshPasswordUnreadable) {
+      const warn = el('div', {}, 'A saved password is on disk but Novi cannot read it. Save it again so Git can use it.');
+      setStyles(warn, {
+        fontSize: '11px',
+        color: '#f0ad4e',
+        marginBottom: '8px',
+        lineHeight: '1.4',
+        fontFamily: "'Segoe UI', sans-serif",
+      });
+      container.appendChild(warn);
+    }
 
     if (!this.gitSshPasswordEncryption) {
       const warn = el('div', {}, 'OS encryption is not available, so Novi cannot store the password after you close the app.');

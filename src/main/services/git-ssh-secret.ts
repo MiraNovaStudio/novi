@@ -21,6 +21,8 @@ export interface GitSshPasswordStatus {
   stored: boolean;
   remember: boolean;
   encryptionAvailable: boolean;
+  /** File is present but OS decryption failed — Settings should ask to save again. */
+  unreadable: boolean;
 }
 
 export interface SecretCrypto {
@@ -155,37 +157,45 @@ export function hasStoredGitSshPassword(): boolean {
   return io().exists(secretPath());
 }
 
+function decryptStoredFile(): string | null {
+  if (!crypto().isAvailable()) return null;
+  const path = secretPath();
+  if (!io().exists(path)) return null;
+  try {
+    const plain = crypto().decrypt(io().read(path));
+    return plain || null;
+  } catch {
+    return null;
+  }
+}
+
 export function gitSshPasswordStatus(): GitSshPasswordStatus {
+  const fileExists = hasStoredGitSshPassword();
+  const readable = !!memory || decryptStoredFile() !== null;
   return {
-    stored: hasStoredGitSshPassword(),
+    stored: readable,
     remember: isGitSshPasswordRememberEnabled(),
     encryptionAvailable: isGitSshPasswordEncryptionAvailable(),
+    unreadable: fileExists && !readable,
   };
 }
 
 export function getGitSshPassword(): string | null {
   if (memoryRejected) return null;
   if (memory) return memory;
-  if (!isGitSshPasswordRememberEnabled()) return null;
-  if (!crypto().isAvailable()) return null;
-  const path = secretPath();
-  if (!io().exists(path)) return null;
-  try {
-    const plain = crypto().decrypt(io().read(path));
-    if (!plain) return null;
-    memory = plain;
-    return plain;
-  } catch {
-    return null;
-  }
+  const plain = decryptStoredFile();
+  if (!plain) return null;
+  memory = plain;
+  return plain;
 }
 
 export function saveGitSshPassword(plain: string): { success: boolean; error?: string } {
   if (!plain) return { success: false, error: 'Enter a password to save.' };
   memoryRejected = false;
-  memory = plain;
   rememberStore().set(true);
-  return persist(plain);
+  const result = persist(plain);
+  if (result.success) memory = plain;
+  return result;
 }
 
 export function cacheGitSshPassword(plain: string): void {
@@ -223,18 +233,17 @@ export function forgetGitSshPassword(): GitSshPasswordStatus {
  * A new requester (push, then fetch) reuses session memory so the user
  * is not asked twice for one Git panel push.
  */
+/** Cached passphrase only — never open the Git panel prompt. Used for background fetch. */
+export function createSilentPassphraseRequester(): (prompt: string) => Promise<string | null> {
+  return createPassphraseRequester(async () => null);
+}
+
 export function createPassphraseRequester(
   askUser: (prompt: string) => Promise<string | null>,
 ): (prompt: string) => Promise<string | null> {
-  let usedStored = false;
   return async (prompt: string) => {
-    if (!usedStored) {
-      const stored = getGitSshPassword();
-      if (stored) {
-        usedStored = true;
-        return stored;
-      }
-    }
+    const stored = getGitSshPassword();
+    if (stored) return stored;
     const entered = await askUser(prompt);
     if (entered) cacheGitSshPassword(entered);
     return entered;
