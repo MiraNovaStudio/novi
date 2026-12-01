@@ -34,6 +34,15 @@ describe('resolveFileTreeDisplayRoot', () => {
     })).toEqual({ root: '/home/project', isHomeTree: true });
   });
 
+  it('keeps a file opened from the terminal tree on that tree, not the home tree', () => {
+    expect(resolveFileTreeDisplayRoot({
+      singleFileTree: false,
+      homeRoot: 'C:\\Users\\aeonath',
+      activeType: 'file',
+      fileTabRoot: 'C:\\Users\\aeonath\\work\\novi',
+    })).toEqual({ root: 'C:\\Users\\aeonath\\work\\novi', isHomeTree: false });
+  });
+
   it('keeps a file tab on the terminal tree it was opened from', () => {
     expect(resolveFileTreeDisplayRoot({
       singleFileTree: false,

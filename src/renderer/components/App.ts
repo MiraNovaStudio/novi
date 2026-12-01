@@ -1454,28 +1454,36 @@ export class App extends Component {
 
   private async onFileTreeFileOpen(filePath: string): Promise<void> {
     if (!window.api?.readFile) return;
+    // addTab() switches to the editor immediately. Capture the tree that is
+    // on screen first (the terminal's tree when Terminal follows tree is on).
+    // Reading it after the switch sees the new file tab, which has no binding
+    // yet and falls through to the home tree.
+    const inheritedRoot = this.currentFileTreeDisplayRoot;
     try {
       this.showWelcome = false;
       this.updateContentVisibility();
+      const tabBarAPI = (window as any).__tabBarAPI;
+      const existing = tabBarAPI?.getTabs?.().find((t: { type?: string; filePath?: string }) =>
+        (t.type === 'file' || t.type === 'image') && t.filePath === filePath
+      );
+      const tabId = existing?.id ?? `tab-${Date.now()}`;
+      if (inheritedRoot) {
+        this.fileTabToTreeRoot = { ...this.fileTabToTreeRoot, [tabId]: inheritedRoot };
+      }
       if (isImageFile(filePath)) {
-        const tabBarAPI = (window as any).__tabBarAPI;
         if (tabBarAPI) {
           const fileName = filePath.split(/[\\/]/).pop() || 'untitled';
-          const tabId = `tab-${Date.now()}`;
           tabBarAPI.addTab({ id: tabId, type: 'image', filePath, fileName, isDirty: false, content: '' });
-          this.syncActiveTabFromTabBar(this.currentFileTreeDisplayRoot);
+          this.syncActiveTabFromTabBar(inheritedRoot);
         }
         return;
       }
       const fileData = await window.api.readFile(filePath);
       (window as any).__monacoEditorAPI?.loadFile(filePath, fileData.content);
-      const tabBarAPI = (window as any).__tabBarAPI;
       if (tabBarAPI) {
         const fileName = filePath.split(/[\\/]/).pop() || 'untitled';
-        const tabId = `tab-${Date.now()}`;
         tabBarAPI.addTab({ id: tabId, type: 'file', filePath, fileName, isDirty: false, content: fileData.content, language: 'typescript' });
-        const root = this.currentFileTreeDisplayRoot;
-        if (root) this.fileTabToTreeRoot = { ...this.fileTabToTreeRoot, [tabId]: root };
+        this.syncActiveTabFromTabBar(inheritedRoot);
       }
     } catch (error) {
       console.error('[App] Failed to open file from tree:', error);

@@ -31,7 +31,8 @@ export function resolveHomeFileTreeRoot(selectedRoot: string | null, userHome: s
  * Home tree: welcome / no tabs, new or opened editor files, and when
  * Terminal follows tree is off (one shared file tree).
  * When Terminal follows tree is on, terminal tabs follow the shell cwd.
- * A file opened from that tree keeps it until the user goes home.
+ * A file opened from that tree keeps the same root. The caller must pass
+ * the root that was on screen before the editor tab became active.
  */
 export function resolveFileTreeDisplayRoot(input: FileTreeRootInput): FileTreeRootResult {
   const home = nonempty(input.homeRoot);
