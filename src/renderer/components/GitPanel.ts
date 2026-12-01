@@ -406,7 +406,10 @@ export class GitPanel extends Component {
     });
 
     this.commitActionsEl = el('div');
-    setStyles(this.commitActionsEl, { display: 'flex', gap: '8px', marginBottom: '8px' });
+    setStyles(this.commitActionsEl, {
+      display: 'flex', gap: '6px', marginBottom: '8px',
+      width: '100%', minWidth: '0', boxSizing: 'border-box',
+    });
 
     this.statusContainerEl = el('div');
     setStyles(this.statusContainerEl, { minHeight: '32px', display: 'flex', alignItems: 'center' });
@@ -479,7 +482,6 @@ export class GitPanel extends Component {
       () => this.handleCommit(),
       this.isCommitting || stagedFiles.length === 0
     );
-    commitBtn.style.flex = '1';
     const pushBtn = this.makeBtn(
       '\u2191 Push',
       () => this.handlePush(),
@@ -491,14 +493,16 @@ export class GitPanel extends Component {
       this.isPulling
     );
     const actionBtnSize: Partial<CSSStyleDeclaration> = {
-      flex: '0 0 84px',
-      width: '84px',
-      minWidth: '84px',
+      flex: '1 1 0',
+      minWidth: '0',
+      width: 'auto',
       boxSizing: 'border-box',
       textAlign: 'center',
       whiteSpace: 'nowrap',
+      overflow: 'hidden',
       padding: '6px 8px',
     };
+    setStyles(commitBtn, actionBtnSize);
     setStyles(pushBtn, actionBtnSize);
     setStyles(pullBtn, actionBtnSize);
     this.commitActionsEl.append(commitBtn, pushBtn, pullBtn);

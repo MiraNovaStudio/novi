@@ -65,18 +65,22 @@ describe('GitPanel rounded layout', () => {
     expect((refresh!.parentElement as HTMLElement).style.flexShrink).toBe('0');
   });
 
-  it('keeps Push and Pull the same fixed size', async () => {
+  it('shares the action row evenly so Commit, Push, and Pull stay the same size', async () => {
     await new Promise((r) => setTimeout(r, 150));
+    const commit = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
+      b.textContent === 'Commit'
+    ) as HTMLButtonElement;
     const push = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
       (b.textContent ?? '').includes('Push')
     ) as HTMLButtonElement;
     const pull = Array.from(panel.getElement().querySelectorAll('button')).find((b) =>
       (b.textContent ?? '').includes('Pull')
     ) as HTMLButtonElement;
-    expect(push.style.width).toBe('84px');
-    expect(pull.style.width).toBe('84px');
-    expect(push.style.minWidth).toBe(pull.style.minWidth);
-    expect(push.style.flex).toBe(pull.style.flex);
+    expect(commit.style.flex).toMatch(/^1\b/);
+    expect(push.style.flex).toBe(commit.style.flex);
+    expect(pull.style.flex).toBe(commit.style.flex);
+    expect(push.style.minWidth).toMatch(/^0/);
+    expect(pull.style.minWidth).toBe(push.style.minWidth);
     expect(push.style.padding).toBe(pull.style.padding);
   });
 
