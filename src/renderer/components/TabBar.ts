@@ -208,7 +208,7 @@ export class TabBar extends Component {
     const tabEl = el('div', {
       style: [
         'display: flex', 'align-items: center', 'padding: 0 12px',
-        'box-sizing: border-box', 'height: 30px', 'flex: 0 0 240px', 'width: 240px',
+        'box-sizing: border-box', 'height: 30px', 'flex: 0 0 180px', 'width: 180px',
         'font-size: 13px', 'cursor: pointer', 'border-radius: 8px',
         'transition: background-color 0.15s ease',
         `background-color: ${isActive ? '#3e3e40' : '#2d2d30'}`,
