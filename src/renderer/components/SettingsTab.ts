@@ -16,7 +16,7 @@ import {
 } from '../../core/shortcuts/shortcut-registry.js';
 import type { KeyboardShortcutsSettings, ShortcutCategory, ShortcutDef } from '../../core/shortcuts/shortcut-registry.js';
 
-export type SettingsSection = 'terminal' | 'editor' | 'extensions' | 'keyboard-shortcuts' | 'novi';
+export type SettingsSection = 'terminal' | 'editor' | 'extensions' | 'keyboard-shortcuts' | 'novi' | 'ai';
 export type ShellType = 'gitbash' | 'cmd' | 'powershell' | 'wsl' | 'linux';
 
 const DEFAULT_FONT_FAMILY = 'DejaVu Sans Mono';
@@ -68,6 +68,19 @@ export class SettingsTab extends Component {
   private terminalFollowsTree = true;
   private keeptabsEnabled = true;
   private gitenabledEnabled = true;
+  private claudeEnabled = false;
+  private claudeBinaryPath = '';
+  private claudeCliInstalled = false;
+  private claudeStatusRequested = false;
+  private claudeStatusDetail = '';
+  private claudeSignedIn = false;
+  private claudeInstallRequested = false;
+  private claudeInstallInfo: { installed: boolean; path: string; version: string | null } | null = null;
+  private claudeInstalling = false;
+  private claudeInstallReceived = 0;
+  private claudeInstallTotal = 0;
+  private claudeInstallError = '';
+  private claudeInstallListening = false;
   private gitSshKey = '';
   private gitRememberSshPassword = false;
   private gitSshPasswordStored = false;
@@ -152,6 +165,8 @@ export class SettingsTab extends Component {
       this.terminalFollowsTree = !(await window.api?.getSetting<boolean>('singlefiletree', false));
       this.keeptabsEnabled = (await window.api?.getSetting<boolean>('keeptabs', true)) !== false;
       this.gitenabledEnabled = (await window.api?.getSetting<boolean>('gitenabled', true)) !== false;
+      this.claudeEnabled = (await window.api?.getSetting<boolean>('claudeEnabled', false)) === true;
+      this.claudeBinaryPath = (await window.api?.getSetting<string>('claudeBinaryPath', '')) ?? '';
       this.gitSshKey = (await window.api?.getSetting<string>('gitSshKey', '')) ?? '';
       const sshPassword = await window.api?.gitSshPasswordStatus?.();
       this.gitRememberSshPassword = sshPassword?.remember ?? false;
@@ -189,6 +204,7 @@ export class SettingsTab extends Component {
       case 'extensions': this.renderExtensionsSettings(); break;
       case 'keyboard-shortcuts': this.renderKeyboardShortcutsSettings(); break;
       case 'novi': this.renderNoviSettings(); break;
+      case 'ai': this.renderAiSettings(); break;
     }
   }
 
@@ -549,6 +565,245 @@ export class SettingsTab extends Component {
       },
     ));
     this.contentEl.appendChild(this.createGitSshPasswordControls());
+  }
+
+  private renderAiSettings(): void {
+    const heading = el('h2', {}, 'AI');
+    setStyles(heading, { margin: '0 0 8px 0', fontWeight: '400', fontSize: '1.3em' });
+    this.contentEl.appendChild(heading);
+
+    const description = el('div', {}, 'Download Claude Code into Novi, then sign in with your subscription in the browser. Novi does not send an API key.');
+    setStyles(description, {
+      fontSize: '12px',
+      opacity: '0.6',
+      marginBottom: '20px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    this.contentEl.appendChild(description);
+
+    this.contentEl.appendChild(this.createToggleRow(
+      'Enable Claude',
+      'Shows the Claude panel on the right. Ctrl+L opens it. Off leaves Ctrl+L for the terminal.',
+      this.claudeEnabled,
+      async (enabled) => {
+        this.claudeEnabled = enabled;
+        await window.api?.setSetting('claudeEnabled', enabled);
+        window.dispatchEvent(new CustomEvent('novi-claude-enabled-changed', { detail: { enabled } }));
+        this.claudeStatusRequested = false;
+        this.claudeInstallRequested = false;
+        this.render();
+      },
+    ));
+
+    if (!this.claudeEnabled) return;
+
+    this.ensureClaudeInstallListener();
+    if (!this.claudeInstallRequested) {
+      this.claudeInstallRequested = true;
+      void window.api?.claudeInstallStatus?.().then((status) => {
+        this.claudeInstallInfo = status ?? null;
+        if (this.activeSection === 'ai') this.render();
+      }).catch(() => {
+        this.claudeInstallInfo = null;
+        if (this.activeSection === 'ai') this.render();
+      });
+    }
+    this.renderClaudeInstallRow();
+    this.renderExistingClaudeRow();
+
+    if (!this.claudeStatusRequested) {
+      this.claudeStatusRequested = true;
+      const loading = el('div', {}, 'Checking Claude sign-in…');
+      setStyles(loading, { fontSize: '12px', opacity: '0.6', fontFamily: "'Segoe UI', sans-serif" });
+      this.contentEl.appendChild(loading);
+      const pending = window.api?.claudeStatus?.();
+      if (!pending) {
+        this.claudeStatusDetail = 'Claude sign-in is unavailable.';
+        this.render();
+        return;
+      }
+      void pending.then((status) => {
+        this.claudeSignedIn = !!status?.signedIn;
+        this.claudeCliInstalled = !!status?.installed;
+        this.claudeStatusDetail = status?.detail || (status?.signedIn ? 'Signed in.' : 'Not signed in.');
+        if (this.activeSection === 'ai') this.render();
+      }).catch(() => {
+        this.claudeStatusDetail = 'Could not check Claude sign-in.';
+        if (this.activeSection === 'ai') this.render();
+      });
+      return;
+    }
+
+    if (this.claudeSignedIn) return;
+
+    const detail = el('div', {}, this.claudeStatusDetail || 'Not signed in.');
+    setStyles(detail, { fontSize: '12px', margin: '8px 0 12px', fontFamily: "'Segoe UI', sans-serif" });
+    this.contentEl.appendChild(detail);
+
+  }
+
+  private ensureClaudeInstallListener(): void {
+    if (this.claudeInstallListening || !window.api?.onClaudeInstallProgress) return;
+    this.claudeInstallListening = true;
+    window.api.onClaudeInstallProgress((progress) => {
+      if (progress.error) this.claudeInstallError = progress.error;
+      this.claudeInstallReceived = progress.received;
+      this.claudeInstallTotal = progress.total;
+      if (this.activeSection === 'ai' && this.claudeInstalling) this.render();
+    });
+  }
+
+  private renderClaudeInstallRow(): void {
+    const installed = this.claudeInstallInfo?.installed === true;
+    const ready = installed || this.claudeBinaryPath.trim().length > 0 || this.claudeCliInstalled;
+    const row = el('div');
+    setStyles(row, { display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px' });
+
+    const download = el('button', {
+      type: 'button',
+      disabled: this.claudeInstalling || installed,
+    }, this.claudeInstalling ? 'Downloading…' : (installed ? 'Installed' : 'Download Claude Code'));
+    setStyles(download, {
+      padding: '6px 12px',
+      border: 'none',
+      borderRadius: '8px',
+      backgroundColor: installed ? '#3c3c3c' : '#0e639c',
+      color: '#ffffff',
+      cursor: this.claudeInstalling || installed ? 'default' : 'pointer',
+      fontSize: '12px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    download.addEventListener('click', () => {
+      if (this.claudeInstalling || this.claudeInstallInfo?.installed) return;
+      this.claudeInstalling = true;
+      this.claudeInstallError = '';
+      this.claudeInstallReceived = 0;
+      this.claudeInstallTotal = 0;
+      this.render();
+      void window.api?.claudeInstall?.().then((result) => {
+        this.claudeInstalling = false;
+        if (result?.ok && result.status) {
+          this.claudeInstallInfo = result.status;
+          this.claudeStatusRequested = false;
+          this.claudeInstallError = '';
+        } else {
+          this.claudeInstallError = result?.error || 'Download failed.';
+        }
+        if (this.activeSection === 'ai') this.render();
+      });
+    });
+
+    const signIn = el('button', {
+      type: 'button',
+      disabled: !ready || this.claudeInstalling || this.claudeSignedIn,
+    }, this.claudeSignedIn ? 'Signed in' : 'Sign in with browser');
+    setStyles(signIn, {
+      padding: '6px 12px',
+      border: 'none',
+      borderRadius: '8px',
+      backgroundColor: ready && !this.claudeSignedIn ? '#0e639c' : '#3c3c3c',
+      color: '#ffffff',
+      cursor: ready && !this.claudeSignedIn ? 'pointer' : 'default',
+      fontSize: '12px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    signIn.addEventListener('click', () => {
+      if (!ready) return;
+      window.dispatchEvent(new CustomEvent('novi-claude-sign-in'));
+    });
+    row.append(download, signIn);
+    this.contentEl.appendChild(row);
+
+    const note = installed
+      ? `Installed${this.claudeInstallInfo?.version ? ` ${this.claudeInstallInfo.version}` : ''} at ${this.claudeInstallInfo?.path}. New terminal tabs can run claude.`
+      : 'Novi saves the official binary in its own folder and adds that folder to new terminals.';
+    const progress = this.claudeInstalling && this.claudeInstallTotal > 0
+      ? ` Downloading ${Math.round(this.claudeInstallReceived / (1024 * 1024))} MB of ${Math.round(this.claudeInstallTotal / (1024 * 1024))} MB.`
+      : '';
+    const hint = el('div', {}, `${note}${progress}`);
+    setStyles(hint, {
+      fontSize: '11px',
+      opacity: '0.7',
+      marginTop: '8px',
+      lineHeight: '1.4',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    this.contentEl.appendChild(hint);
+    if (this.claudeInstallError) {
+      const error = el('div', {}, this.claudeInstallError);
+      setStyles(error, { fontSize: '12px', color: '#f48771', marginTop: '6px', fontFamily: "'Segoe UI', sans-serif" });
+      this.contentEl.appendChild(error);
+    }
+  }
+
+  private renderExistingClaudeRow(): void {
+    const block = el('div');
+    setStyles(block, { marginTop: '16px' });
+    const label = el('div', {}, 'Existing Claude Code');
+    setStyles(label, { fontSize: '13px', fontWeight: '600', fontFamily: "'Segoe UI', sans-serif" });
+    const hint = el('div', {}, 'Choose a Claude Code you already installed. Leave this empty to use Novi\'s download, or one found on PATH.');
+    setStyles(hint, {
+      fontSize: '11px',
+      opacity: '0.7',
+      margin: '4px 0 8px',
+      lineHeight: '1.4',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    const row = el('div');
+    setStyles(row, { display: 'flex', gap: '8px', alignItems: 'center' });
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = this.claudeBinaryPath;
+    input.placeholder = 'Path to claude';
+    setStyles(input, {
+      flex: '1',
+      padding: '6px 8px',
+      border: 'none',
+      borderRadius: '8px',
+      backgroundColor: '#2d2d30',
+      color: '#cccccc',
+      fontSize: '12px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    const savePath = (path: string) => {
+      this.claudeBinaryPath = path;
+      this.claudeStatusRequested = false;
+      this.claudeCliInstalled = false;
+      void window.api?.setSetting('claudeBinaryPath', path);
+      this.render();
+    };
+    input.addEventListener('change', () => savePath(input.value.trim()));
+    const browse = el('button', { type: 'button' }, 'Browse');
+    setStyles(browse, {
+      padding: '6px 12px',
+      border: 'none',
+      borderRadius: '8px',
+      backgroundColor: '#3c3c3c',
+      color: '#ffffff',
+      cursor: 'pointer',
+      fontSize: '12px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    browse.addEventListener('click', () => {
+      void window.api?.browseForClaude?.().then((path) => {
+        if (path) savePath(path);
+      });
+    });
+    const clear = el('button', { type: 'button' }, 'Clear');
+    setStyles(clear, {
+      padding: '6px 12px',
+      border: 'none',
+      borderRadius: '8px',
+      backgroundColor: '#3c3c3c',
+      color: '#ffffff',
+      cursor: 'pointer',
+      fontSize: '12px',
+      fontFamily: "'Segoe UI', sans-serif",
+    });
+    clear.addEventListener('click', () => savePath(''));
+    row.append(input, browse, clear);
+    block.append(label, hint, row);
+    this.contentEl.appendChild(block);
   }
 
   private createGitSshKeySelector(): HTMLElement {

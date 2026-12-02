@@ -12,7 +12,10 @@ import * as pty from '@lydell/node-pty';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename } from 'node:path';
+import { app } from 'electron';
 import { logInfo, logError } from '../logger';
+import { envWithClaudeBinary } from '../../core/claude-install';
+import { getSetting } from '../settings';
 
 export type ShellType = 'gitbash' | 'cmd' | 'powershell' | 'wsl' | 'linux';
 
@@ -159,7 +162,7 @@ class TerminalService {
     const shellArgs = this.getShellArgs(effectiveShellType);
     const cwdPath = cwd || homedir();
 
-    const baseEnv = { ...process.env };
+    const baseEnv = this.envWithClaude(process.env);
     // Use OSC 7 to report CWD — an invisible escape sequence that xterm.js
     // silently consumes, unlike the old 'echo' approach which produced visible
     // text that had to be regex-stripped and left orphaned ConPTY cursor
@@ -209,6 +212,14 @@ class TerminalService {
 
     logInfo(`[TerminalService] PTY session ${id} created successfully (PID: ${ptyProcess.pid}, dimensions: ${cols}x${rows})`);
     return id;
+  }
+
+  /** New terminals see the selected Claude Code folder at the front of PATH. */
+  private envWithClaude(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    let userData = '';
+    try { userData = app.getPath('userData'); } catch { return { ...env }; }
+    const customPath = getSetting<string>('claudeBinaryPath', '') || '';
+    return envWithClaudeBinary(env, customPath, userData, existsSync, process.platform);
   }
 
   /**

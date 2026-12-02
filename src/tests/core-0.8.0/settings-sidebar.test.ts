@@ -38,12 +38,12 @@ describe('SettingsSidebar', () => {
     expect(header?.textContent).toBe('SETTINGS');
   });
 
-  it('should render five section items', () => {
+  it('should render six section items', () => {
     const listEl = sidebar.getElement().children[1];
-    expect(listEl?.children.length).toBe(5);
+    expect(listEl?.children.length).toBe(6);
   });
 
-  it('should render Terminal, Editor, Extensions, Keyboard Shortcuts, Novi labels', () => {
+  it('should render Terminal, Editor, Extensions, Keyboard Shortcuts, Novi, AI labels', () => {
     const listEl = sidebar.getElement().children[1];
     const labels = Array.from(listEl!.children).map(c => c.textContent);
     expect(labels).toEqual(
@@ -53,6 +53,7 @@ describe('SettingsSidebar', () => {
         expect.stringContaining('Extensions'),
         expect.stringContaining('Keyboard Shortcuts'),
         expect.stringContaining('Novi'),
+        expect.stringContaining('AI'),
       ])
     );
   });

@@ -13,6 +13,7 @@ import { bus } from '../core/event-bus.js';
 import { EditorService } from '../services/editor-service.js';
 import { markReady } from '../utils/ready-events.js';
 import { convertTmToMonarch } from '../../core/tm-to-monarch.js';
+import { changedLineRanges, claudeReviewNeeded, sameFilePath } from '../../core/claude-edits.js';
 import {
   getMonacoMappedShortcuts, computeEffectiveAccelerator, acceleratorToMonacoKeybinding,
   mergeKeyboardShortcutsSettings,
@@ -22,6 +23,28 @@ import type { KeyboardShortcutsSettings } from '../../core/shortcuts/shortcut-re
 declare const monaco: typeof import('monaco-editor');
 
 const WORD_WRAP_COLUMN = 90;
+
+/** Keep and Discard under a block of lines Claude changed. */
+export function claudeReviewBar(onKeep: () => void, onDiscard: () => void): HTMLDivElement {
+  const dom = document.createElement('div');
+  dom.className = 'claude-edit-actions';
+  dom.dataset.claudeReview = '1';
+  const keep = document.createElement('button');
+  keep.type = 'button';
+  keep.textContent = 'Keep';
+  keep.className = 'claude-edit-keep';
+  const discard = document.createElement('button');
+  discard.type = 'button';
+  discard.textContent = 'Discard';
+  discard.className = 'claude-edit-dismiss';
+  const stop = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
+  keep.addEventListener('mousedown', stop);
+  discard.addEventListener('mousedown', stop);
+  keep.addEventListener('click', (event) => { stop(event); onKeep(); });
+  discard.addEventListener('click', (event) => { stop(event); onDiscard(); });
+  dom.append(keep, discard);
+  return dom;
+}
 
 /** Minimal shapes of window.__tabBarAPI / window.__monacoEditorAPI that the
  * vim :w/:q/:wq ex commands below need — kept separate from the real global
@@ -116,6 +139,15 @@ export class MonacoEditor extends Component {
   private _insertSpaces = true;
   private _tabSize = 4;
   private keybindingOverridesDisposable: { dispose: () => void } | null = null;
+  private claudePreview: { anchorLine: number; lineCount: number; zoneId: string; decorationIds: string[] } | null = null;
+  private claudeReviews: {
+    path: string;
+    before: string;
+    after: string;
+    onKeep: () => void;
+    onDiscard: () => void;
+  }[] = [];
+  private claudeReviewPaint: { zoneId: string; decorationIds: string[] } | null = null;
 
   constructor(config: MonacoEditorConfig = {}) {
     super('div');
@@ -602,11 +634,167 @@ export class MonacoEditor extends Component {
       convertTabsToSpaces: () => { this.editor?.focus(); this.editor?.getAction('editor.action.indentationToSpaces')?.run(); },
       canUndo: () => !!this.editor?.getModel()?.canUndo(),
       canRedo: () => !!this.editor?.getModel()?.canRedo(),
+      showClaudeAddition: (code: string) => this.showClaudeAddition(code),
     };
+  }
+
+  /** Insert proposed lines in green, with Keep and Dismiss under the block. */
+  showClaudeAddition(code: string): void {
+    const editor = this.editor;
+    const model = editor?.getModel?.();
+    const lines = code.replace(/\s+$/, '').split(/\r?\n/);
+    if (!editor || !model || lines.length === 0 || !lines[0]) return;
+    this.dismissClaudeAddition();
+    const pos = editor.getPosition?.();
+    const anchorLine = pos?.lineNumber ?? model.getLineCount();
+    const col = model.getLineMaxColumn(anchorLine);
+    const eol = model.getEOL?.() || '\n';
+    editor.executeEdits('claude', [{
+      range: new monaco.Range(anchorLine, col, anchorLine, col),
+      text: eol + lines.join(eol),
+    }]);
+    const startLine = anchorLine + 1;
+    const endLine = anchorLine + lines.length;
+    const decorationIds = editor.deltaDecorations([], [{
+      range: new monaco.Range(startLine, 1, endLine, 1),
+      options: {
+        isWholeLine: true,
+        className: 'claude-added-line',
+        marginClassName: 'claude-added-line',
+      },
+    }]);
+    const dom = document.createElement('div');
+    dom.className = 'claude-edit-actions';
+    const keep = document.createElement('button');
+    keep.type = 'button';
+    keep.textContent = 'Keep';
+    keep.className = 'claude-edit-keep';
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.textContent = 'Dismiss';
+    dismiss.className = 'claude-edit-dismiss';
+    keep.addEventListener('mousedown', (e) => e.preventDefault());
+    dismiss.addEventListener('mousedown', (e) => e.preventDefault());
+    keep.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); this.keepClaudeAddition(); });
+    dismiss.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); this.dismissClaudeAddition(); });
+    dom.append(keep, dismiss);
+    let zoneId = '';
+    editor.changeViewZones((accessor: { addZone: (zone: unknown) => string }) => {
+      zoneId = accessor.addZone({ afterLineNumber: endLine, heightInPx: 28, domNode: dom });
+    });
+    this.claudePreview = { anchorLine, lineCount: lines.length, zoneId, decorationIds };
+  }
+
+  private keepClaudeAddition(): void {
+    const editor = this.editor;
+    const preview = this.claudePreview;
+    if (!editor || !preview) return;
+    editor.deltaDecorations(preview.decorationIds, []);
+    editor.changeViewZones((accessor: { removeZone: (id: string) => void }) => {
+      accessor.removeZone(preview.zoneId);
+    });
+    this.claudePreview = null;
+  }
+
+  private dismissClaudeAddition(): void {
+    const editor = this.editor;
+    const model = editor?.getModel?.();
+    const preview = this.claudePreview;
+    if (!editor || !model || !preview) return;
+    const endLine = preview.anchorLine + preview.lineCount;
+    const col = model.getLineMaxColumn(preview.anchorLine);
+    const endCol = model.getLineMaxColumn(Math.min(endLine, model.getLineCount()));
+    editor.executeEdits('claude-dismiss', [{
+      range: new monaco.Range(preview.anchorLine, col, endLine, endCol),
+      text: '',
+    }]);
+    editor.deltaDecorations(preview.decorationIds, []);
+    editor.changeViewZones((accessor: { removeZone: (id: string) => void }) => {
+      accessor.removeZone(preview.zoneId);
+    });
+    this.claudePreview = null;
+  }
+
+  private ignorePathCase(): boolean {
+    return typeof navigator !== 'undefined' && /win/i.test(navigator.platform);
+  }
+
+  private currentClaudeReview(): {
+    path: string;
+    before: string;
+    after: string;
+    onKeep: () => void;
+    onDiscard: () => void;
+  } | null {
+    if (!this.currentFilePath) return null;
+    return this.claudeReviews.find((review) => sameFilePath(review.path, this.currentFilePath as string, this.ignorePathCase())) ?? null;
+  }
+
+  private clearClaudeReviewPaint(): void {
+    const editor = this.editor;
+    const paint = this.claudeReviewPaint;
+    this.claudeReviewPaint = null;
+    if (!editor || !paint) return;
+    editor.deltaDecorations?.(paint.decorationIds, []);
+    editor.changeViewZones?.((accessor: { removeZone: (id: string) => void }) => {
+      accessor.removeZone(paint.zoneId);
+    });
+  }
+
+  private paintClaudeReview(): void {
+    this.clearClaudeReviewPaint();
+    const editor = this.editor;
+    const review = this.currentClaudeReview();
+    if (!editor || !review || !claudeReviewNeeded(review.before, review.after)) return;
+    const model = editor.getModel?.();
+    if (!model) return;
+    this.savedContent = review.after;
+    if (this.currentFilePath) this.savedContentMap.set(this.currentFilePath, review.after);
+    if (editor.getValue() !== review.after) editor.setValue(review.after);
+    this.isDirtyFlag = false;
+    this.onDirtyChange?.(false);
+    const spans = changedLineRanges(review.before, review.after);
+    const lineCount = model.getLineCount?.() ?? 1;
+    const decorations = spans.ranges
+      .map((range) => ({
+        start: Math.max(1, Math.min(lineCount, range.start)),
+        end: Math.max(1, Math.min(lineCount, range.end)),
+      }))
+      .filter((range) => range.end >= range.start)
+      .map((range) => ({
+        range: new monaco.Range(range.start, 1, range.end, 1),
+        options: { isWholeLine: true, className: 'claude-added-line', marginClassName: 'claude-added-line' },
+      }));
+    const decorationIds = decorations.length ? editor.deltaDecorations([], decorations) : [];
+    const buttonLine = Math.max(0, Math.min(lineCount, spans.buttonAfterLine));
+    const dom = claudeReviewBar(() => this.acceptClaudeReview(), () => this.rejectClaudeReview());
+    let zoneId = '';
+    editor.changeViewZones((accessor: { addZone: (zone: unknown) => string }) => {
+      zoneId = accessor.addZone({ afterLineNumber: buttonLine, heightInPx: 28, domNode: dom });
+    });
+    this.claudeReviewPaint = { zoneId, decorationIds };
+    const reveal = spans.ranges[0]?.start ?? (buttonLine || 1);
+    editor.revealLineInCenter?.(reveal);
+  }
+
+  private acceptClaudeReview(): void {
+    const review = this.currentClaudeReview();
+    this.clearClaudeReviewPaint();
+    if (review) this.claudeReviews = this.claudeReviews.filter((item) => item !== review);
+    this.markAsSaved();
+    review?.onKeep();
+  }
+
+  private rejectClaudeReview(): void {
+    const review = this.currentClaudeReview();
+    this.clearClaudeReviewPaint();
+    if (review) this.claudeReviews = this.claudeReviews.filter((item) => item !== review);
+    review?.onDiscard();
   }
 
   loadFile(filePath: string, content: string): void {
     if (!this.editorService) return;
+    this.clearClaudeReviewPaint();
     const language = detectLanguage(filePath);
     this.currentFilePath = filePath;
     appState.activeFilePath = filePath;
@@ -615,6 +803,7 @@ export class MonacoEditor extends Component {
     this.isDirtyFlag = false;
     this.onDirtyChange?.(false);
     this.editorService.loadFile(filePath, content, language);
+    this.paintClaudeReview();
   }
 
   /**
@@ -623,10 +812,13 @@ export class MonacoEditor extends Component {
    */
   switchToFile(filePath: string): boolean {
     if (!this.editorService) return false;
+    if (!this.editorService.hasModel(filePath)) return false;
     // Save current file's savedContent before switching
     if (this.currentFilePath) {
       this.savedContentMap.set(this.currentFilePath, this.savedContent);
     }
+    const leaving = !this.currentFilePath || !sameFilePath(this.currentFilePath, filePath, this.ignorePathCase());
+    if (leaving) this.clearClaudeReviewPaint();
     if (!this.editorService.switchToModel(filePath)) return false;
     this.currentFilePath = filePath;
     appState.activeFilePath = filePath;
@@ -635,9 +827,35 @@ export class MonacoEditor extends Component {
     const currentContent = this.editorService.getValue();
     this.isDirtyFlag = currentContent !== this.savedContent;
     this.onDirtyChange?.(this.isDirtyFlag);
+    this.paintClaudeReview();
     return true;
   }
 
+  getBuffer(filePath: string): string | null {
+    if (this.currentFilePath && sameFilePath(this.currentFilePath, filePath, this.ignorePathCase()) && this.editor) {
+      return this.editor.getValue();
+    }
+    return this.editorService?.getBuffer(filePath, this.ignorePathCase()) ?? null;
+  }
+
+  /**
+   * Remember Claude's edit and, when this file is on screen, mark the new lines
+   * with Keep and Discard.
+   */
+  stageClaudeReview(
+    filePath: string,
+    before: string,
+    after: string,
+    hooks: { onKeep: () => void; onDiscard: () => void },
+  ): void {
+    this.claudeReviews = this.claudeReviews.filter((review) => !sameFilePath(review.path, filePath, this.ignorePathCase()));
+    this.claudeReviews.push({ path: filePath, before, after, onKeep: hooks.onKeep, onDiscard: hooks.onDiscard });
+    if (this.currentFilePath && sameFilePath(this.currentFilePath, filePath, this.ignorePathCase())) {
+      this.paintClaudeReview();
+    }
+  }
+
+  getFilePath(): string | null { return this.currentFilePath; }
   getValue(): string { return this.editor?.getValue() ?? ''; }
   setValue(content: string): void { this.editor?.setValue(content); }
 

@@ -131,6 +131,8 @@ contextBridge.exposeInMainWorld('api', {
   windowMaximize: () => ipcRenderer.send('window-maximize'),
   windowClose: () => ipcRenderer.send('window-close'),
   windowIsMaximized: () => ipcRenderer.invoke('window-is-maximized'),
+  windowExpandRight: (width: number) => ipcRenderer.invoke('window-expand-right', width),
+  windowShrinkRight: (width: number) => ipcRenderer.invoke('window-shrink-right', width),
   toggleFullScreen: () => ipcRenderer.send('window-toggle-fullscreen'),
   quit: () => ipcRenderer.send('app-quit'),
   // Terminal operations
@@ -139,11 +141,33 @@ contextBridge.exposeInMainWorld('api', {
   terminalResize: (terminalId: string, cols: number, rows: number) => ipcRenderer.invoke('terminal-resize', terminalId, cols, rows),
   terminalKill: (terminalId: string) => ipcRenderer.invoke('terminal-kill', terminalId),
   browseForExecutable: () => ipcRenderer.invoke('browse-for-executable'),
+  browseForClaude: () => ipcRenderer.invoke('browse-for-claude'),
   browseForSshKey: () => ipcRenderer.invoke('browse-for-ssh-key'),
   gitSshPasswordStatus: () => ipcRenderer.invoke('git-ssh-password-status'),
   gitSshPasswordSave: (password: string) => ipcRenderer.invoke('git-ssh-password-save', password),
   gitSshPasswordForget: () => ipcRenderer.invoke('git-ssh-password-forget'),
   gitSshPasswordRemember: (enabled: boolean) => ipcRenderer.invoke('git-ssh-password-remember', enabled),
+  claudeInstallStatus: () => ipcRenderer.invoke('claude-install-status'),
+  claudeInstall: () => ipcRenderer.invoke('claude-install'),
+  onClaudeInstallProgress: (callback: (progress: { received: number; total: number; done?: boolean; error?: string }) => void) => {
+    ipcRenderer.removeAllListeners('claude-install-progress');
+    ipcRenderer.on('claude-install-progress', (_event, progress) => callback(progress));
+  },
+  removeClaudeInstallProgressListener: () => {
+    ipcRenderer.removeAllListeners('claude-install-progress');
+  },
+  claudeStatus: () => ipcRenderer.invoke('claude-status'),
+  claudeLogin: () => ipcRenderer.invoke('claude-login'),
+  claudeLoginSubmit: (text: string) => ipcRenderer.invoke('claude-login-submit', text),
+  claudeLoginCancel: () => ipcRenderer.invoke('claude-login-cancel'),
+  claudePrompt: (cwd: string, prompt: string) => ipcRenderer.invoke('claude-prompt', cwd, prompt),
+  onClaudeLoginOutput: (callback: (text: string) => void) => {
+    ipcRenderer.removeAllListeners('claude-login-output');
+    ipcRenderer.on('claude-login-output', (_event, text: string) => callback(text));
+  },
+  removeClaudeLoginOutputListener: () => {
+    ipcRenderer.removeAllListeners('claude-login-output');
+  },
   // Terminal event listener (for receiving data from main process)
   terminalOnData: (callback: (terminalId: string, data: string) => void) => {
     // Remove ALL existing listeners first to prevent duplicates

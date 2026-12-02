@@ -27,6 +27,7 @@ const SECTIONS: SectionDef[] = [
   { id: 'extensions',          label: 'Extensions',           icon: '\u{1F9E9}' },
   { id: 'keyboard-shortcuts',  label: 'Keyboard Shortcuts',   icon: '\u2328\uFE0F' },
   { id: 'novi',                label: 'Novi',                 icon: '\u2699\uFE0F' },
+  { id: 'ai',                  label: 'AI',                   icon: '\u2728' },
 ];
 
 export class SettingsSidebar extends Component {

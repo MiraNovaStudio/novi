@@ -394,6 +394,22 @@ export class EditorService {
     return Array.from(this.models.keys());
   }
 
+  public hasModel(filePath: string): boolean {
+    return this.models.has(filePath);
+  }
+
+  /** Buffer text for an open file, including one that is not on screen. */
+  public getBuffer(filePath: string, ignoreCase: boolean): string | null {
+    const direct = this.models.get(filePath);
+    if (direct) return direct.model.getValue();
+    const want = ignoreCase ? filePath.replace(/\\/g, '/').toLowerCase() : filePath.replace(/\\/g, '/');
+    for (const [key, model] of this.models) {
+      const got = ignoreCase ? key.replace(/\\/g, '/').toLowerCase() : key.replace(/\\/g, '/');
+      if (got === want) return model.model.getValue();
+    }
+    return null;
+  }
+
   /**
    * Dispose all models and cleanup
    */

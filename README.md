@@ -40,6 +40,7 @@ Supported platforms: **Linux** and **Windows**. macOS is not a current target.
 - **CLI** — `novi file.py` opens the file in the running instance
 - **Settings tab** — fonts, vim, keybindings, shell, and more
 - **Image editor** for PNG, JPEG, GIF, WebP, and AVIF
+- **Claude** in the AI panel, using a Claude Code subscription
 
 ---
 
@@ -314,6 +315,10 @@ Main-process logs are written to date-stamped files under the Electron user-data
 - Linux: `~/.config/NoviEditor/logs/`
 
 ---
+
+## Acknowledgements
+
+The Claude panel uses [Claudix](https://github.com/Haleclipse/Claudix) as its reference implementation. Claudix is a VS Code extension that brings Claude Code into the editor. Novi does not include Claudix's source. Claudix is licensed under the [GNU Affero General Public License v3.0](https://github.com/Haleclipse/Claudix/blob/master/LICENSE).
 
 ## License
 

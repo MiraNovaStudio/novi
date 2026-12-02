@@ -22,6 +22,7 @@ import { FileTree } from './FileTree.js';
 import { resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from './file-tree-root.js';
 import { shouldShowHomeOnRestore } from './workspace-restore.js';
 import { GitPanel } from './GitPanel.js';
+import { AiPanel, aiPanelKeepsClipboard } from './AiPanel.js';
 import { Terminal } from './Terminal.js';
 import { SettingsTab } from './SettingsTab.js';
 import type { SettingsSection } from './SettingsTab.js';
@@ -32,6 +33,7 @@ import { SavePrompt, type SavePromptCallbacks } from './SavePrompt.js';
 import type { ActionContext } from './actions.js';
 import { ensureReady, waitForMultipleReady } from '../utils/ready-events.js';
 import { isImageFile, getMimeType } from '../../core/image/image-utils.js';
+import { chooseClaudeBefore, claudeReviewNeeded, sameFilePath, type ClaudeFileReview } from '../../core/claude-edits.js';
 import {
   computeEffectiveAccelerator, acceleratorFromKeyboardEvent, normalizeAccelerator,
   defaultKeyboardShortcutsSettings, mergeKeyboardShortcutsSettings,
@@ -53,6 +55,12 @@ export class App extends Component {
   private monacoReady = false;
   private showGitPanel = false;
   private gitEnabled = true;
+  private showAiPanel = false;
+  private aiPanelWidth = 340;
+  private aiWindowGrowth = 0;
+  private claudeEnabled = false;
+  private claudeBusy = false;
+  private claudeReviewPaths = new Set<string>();
   private workspaceRoot: string | null = null;
   private userHomeDir: string | null = null;
   private activeTab: ActiveTab | null = null;
@@ -90,6 +98,8 @@ export class App extends Component {
   private sidebarEl!: HTMLElement;
   private dividerEl!: HTMLElement;
   private editorAreaEl!: HTMLElement;
+  private aiDividerEl!: HTMLElement;
+  private aiPanelContainerEl!: HTMLElement;
   private welcomeEl!: HTMLElement;
   private monacoContainerEl!: HTMLElement;
   private imageEditorContainerEl!: HTMLElement;
@@ -109,6 +119,7 @@ export class App extends Component {
   private statusBar!: StatusBar;
   private fileTree!: FileTree;
   private gitPanel!: GitPanel;
+  private aiPanel!: AiPanel;
   private monacoEditor!: MonacoEditor;
   private savePromptInst!: SavePrompt;
   private terminalInstances = new Map<string, { instance: Terminal; container: HTMLElement }>();
@@ -210,9 +221,15 @@ export class App extends Component {
       contentArea,
     );
 
+    this.aiDividerEl = el('div', { style: 'width: 8px; flex-shrink: 0; display: none; cursor: col-resize; background-color: transparent;' });
+    this.aiDividerEl.addEventListener('mousedown', (e) => { e.preventDefault(); this.startAiResize(); });
+    this.aiPanelContainerEl = el('div', { style: `display: none; flex-direction: column; height: 100%; width: ${this.aiPanelWidth}px; flex-shrink: 0;` });
+
     mainContent.appendChild(this.sidebarEl);
     mainContent.appendChild(this.dividerEl);
     mainContent.appendChild(this.editorAreaEl);
+    mainContent.appendChild(this.aiDividerEl);
+    mainContent.appendChild(this.aiPanelContainerEl);
 
     // StatusBar container
     this.statusBarContainerEl = el('div', { style: 'padding: 8px; background-color: #1e1e1e;' });
@@ -311,6 +328,14 @@ export class App extends Component {
       },
     });
     this.gitPanel.mount(this.gitPanelContainerEl);
+
+    this.aiPanel = new AiPanel({
+      cwd: () => this.currentFileTreeDisplayRoot || this.workspaceRoot,
+      onBusy: (busy) => { this.claudeBusy = busy; },
+      onChanged: (files, reviews) => { void this.noteClaudeFileChanges(files, reviews); },
+    });
+    this.aiPanel.mount(this.aiPanelContainerEl);
+    this.addCleanup(() => this.aiPanel.destroy());
 
     // MonacoEditor
     this.monacoEditor = new MonacoEditor({
@@ -411,6 +436,15 @@ export class App extends Component {
         }
       });
       this.addCleanup(() => window.api?.terminalRemoveDataListener?.());
+    }
+
+    if (window.api?.onClaudeLoginOutput && window.api?.removeClaudeLoginOutputListener) {
+      window.api.removeClaudeLoginOutputListener();
+      window.api.onClaudeLoginOutput((text: string) => {
+        this.aiPanel.appendLoginOutput(text);
+        if (text.includes('Login finished')) void this.refreshClaudeAuth();
+      });
+      this.addCleanup(() => window.api?.removeClaudeLoginOutputListener?.());
     }
 
     // Terminal exit
@@ -574,6 +608,27 @@ export class App extends Component {
     window.addEventListener('novi-gitenabled-changed', geHandler);
     this.addCleanup(() => window.removeEventListener('novi-gitenabled-changed', geHandler));
 
+    const claudeHandler = (event: Event) => {
+      const enabled = (event as CustomEvent<{ enabled?: boolean }>).detail?.enabled === true;
+      this.claudeEnabled = enabled;
+      if (!enabled) {
+        this.showAiPanel = false;
+        this.updateAiPanelVisibility();
+      }
+    };
+    window.addEventListener('novi-claude-enabled-changed', claudeHandler);
+    this.addCleanup(() => window.removeEventListener('novi-claude-enabled-changed', claudeHandler));
+
+    const signInHandler = () => {
+      if (!this.claudeEnabled) return;
+      void this.openAiPanel();
+      void window.api?.claudeLogin?.().then((result) => {
+        if (result && result.started === false && result.error) this.aiPanel.appendLoginOutput(result.error);
+      });
+    };
+    window.addEventListener('novi-claude-sign-in', signInHandler);
+    this.addCleanup(() => window.removeEventListener('novi-claude-sign-in', signInHandler));
+
     // wordwrap setting changes from Settings' Editor section — the View menu's
     // own Toggle Word Wrap checkbox already applies live via handleMenuCommand.
     const wwHandler = () => {
@@ -680,6 +735,7 @@ export class App extends Component {
     'git-refresh': (self) => void self.actionContext.onGitRefresh?.(),
     'cycle-tab-next': (self) => self.cycleTab(false),
     'cycle-tab-prev': (self) => self.cycleTab(true),
+    'toggle-ai-panel': (self) => self.toggleAiPanel(),
   };
 
   /** Editor-category ids that have a real handleMenuCommand case. The rest
@@ -690,6 +746,16 @@ export class App extends Component {
   private static readonly APP_DISPATCHED_EDITOR_IDS = new Set([
     'save', 'save-as', 'close-file', 'reload-file', 'undo', 'redo', 'find', 'replace',
   ]);
+
+  private aiPanelFieldFocused(target: EventTarget | null): boolean {
+    return (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement)
+      && !!this.aiPanelContainerEl?.contains(target);
+  }
+
+  private aiPanelHasSelection(): boolean {
+    const sel = window.getSelection();
+    return !!sel && !sel.isCollapsed && !!sel.anchorNode && !!this.aiPanelContainerEl?.contains(sel.anchorNode);
+  }
 
   private dispatchNoviShortcut(id: string): void {
     const action = App.APP_ONLY_NOVI_ACTIONS[id];
@@ -731,6 +797,7 @@ export class App extends Component {
       if (!pressed) return;
       const normalizedPressed = normalizeAccelerator(pressed);
       for (const def of NOVI_SHORTCUTS) {
+        if (def.id === 'toggle-ai-panel' && !this.claudeEnabled) continue;
         const effective = computeEffectiveAccelerator(def, this.keyboardShortcutsSettings);
         if (effective && normalizeAccelerator(effective) === normalizedPressed) {
           ke.preventDefault();
@@ -756,6 +823,7 @@ export class App extends Component {
         // handled + stopped propagation for the terminal/vim-preserve
         // cases, so this never double-fires for those.
         for (const def of NOVI_SHORTCUTS) {
+          if (def.id === 'toggle-ai-panel' && !this.claudeEnabled) continue;
           const effective = computeEffectiveAccelerator(def, this.keyboardShortcutsSettings);
           if (effective && normalizeAccelerator(effective) === normalizedPressed) {
             ke.preventDefault();
@@ -771,6 +839,7 @@ export class App extends Component {
         for (const def of EDITOR_TERMINAL_SHORTCUTS) {
           const effective = computeEffectiveAccelerator(def, this.keyboardShortcutsSettings);
           if (effective && normalizeAccelerator(effective) === normalizedPressed) {
+            if (aiPanelKeepsClipboard(def.id, this.aiPanelFieldFocused(ke.target), this.aiPanelHasSelection())) return;
             ke.preventDefault();
             void this.handleMenuCommand(def.id);
             return;
@@ -850,6 +919,7 @@ export class App extends Component {
       const ge = await window.api?.getSetting<boolean>('gitenabled', true);
       this.gitEnabled = ge !== false;
       this.fileTree.setShowGitToggle(this.gitEnabled);
+      this.claudeEnabled = (await window.api?.getSetting<boolean>('claudeEnabled', false)) === true;
       // Ask terminalService directly for the shell it's actually configured
       // to use, rather than re-deriving/guessing it from settings — it's
       // the single source of truth and already accounts for the
@@ -1196,6 +1266,196 @@ export class App extends Component {
     const showSettings = at?.type === 'settings' && !showW;
     this.settingsContainerEl.style.display = showSettings ? 'flex' : 'none';
     if (showSettings) this.settingsTab?.notifyShown();
+  }
+
+  private toggleAiPanel(): void {
+    if (!this.claudeEnabled) return;
+    if (this.showAiPanel) void this.closeAiPanel();
+    else void this.openAiPanel();
+  }
+
+  private async openAiPanel(): Promise<void> {
+    const wasOpen = this.showAiPanel;
+    this.showAiPanel = true;
+    this.updateAiPanelVisibility();
+    void this.refreshClaudeAuth();
+    if (wasOpen) return;
+    const grown = await window.api?.windowExpandRight?.(this.aiPanelWidth);
+    this.aiWindowGrowth = typeof grown === 'number' ? grown : 0;
+  }
+
+  private async closeAiPanel(): Promise<void> {
+    this.showAiPanel = false;
+    this.updateAiPanelVisibility();
+    const giveBack = this.aiWindowGrowth;
+    this.aiWindowGrowth = 0;
+    if (giveBack > 0) await window.api?.windowShrinkRight?.(giveBack);
+  }
+
+  private normClaudePath(filePath: string): string {
+    const cleaned = filePath.replace(/\\/g, '/');
+    return /win/i.test(navigator.platform) ? cleaned.toLowerCase() : cleaned;
+  }
+
+  private removeReloadBanner(filePath: string): void {
+    const ignoreCase = /win/i.test(navigator.platform);
+    for (const [key, banner] of this.pendingReloadBanners) {
+      if (!sameFilePath(key, filePath, ignoreCase)) continue;
+      banner.remove();
+      this.pendingReloadBanners.delete(key);
+    }
+  }
+
+  private async noteClaudeFileChanges(files: string[], reviews: ClaudeFileReview[] = []): Promise<void> {
+    this.fileTree.noteClaudeChanges(files);
+    const api = (window as any).__fileTreeAPI;
+    api?.refresh?.();
+    this.refreshGitStatus();
+    const ignoreCase = /win/i.test(navigator.platform);
+    const visible: { path: string; before: string; after: string; existed: boolean }[] = [];
+    for (const review of reviews) {
+      if (isImageFile(review.path)) continue;
+      const tab = this.tabBar?.getTabs().find((item) =>
+        item.type === 'file' && !!item.filePath && sameFilePath(item.filePath, review.path, ignoreCase)
+      );
+      const path = tab?.filePath || review.path;
+      const before = chooseClaudeBefore(review.after, review.before, this.monacoEditor.getBuffer(path));
+      if (!claudeReviewNeeded(before, review.after)) continue;
+      visible.push({ path, before, after: review.after, existed: review.existed });
+      this.claudeReviewPaths.add(this.normClaudePath(path));
+      this.removeReloadBanner(path);
+      if (tab) {
+        this.tabBar?.updateTabContent(tab.id, review.after);
+        this.tabBar?.updateTabDirty(tab.id, false);
+      }
+      this.monacoEditor.stageClaudeReview(path, before, review.after, {
+        onKeep: () => this.keepClaudeEdit(path),
+        onDiscard: () => { void this.discardClaudeEdit(path, before, review.existed); },
+      });
+    }
+    for (const file of files) {
+      if (isImageFile(file)) continue;
+      if (reviews.some((review) => sameFilePath(review.path, file, ignoreCase))) continue;
+      const tab = this.tabBar?.getTabs().find((item) =>
+        item.type === 'file' && !!item.filePath && sameFilePath(item.filePath, file, ignoreCase)
+      );
+      if (!tab?.filePath || !window.api?.readFile) continue;
+      const path = tab.filePath;
+      this.claudeReviewPaths.add(this.normClaudePath(path));
+      let after = '';
+      try {
+        after = (await window.api.readFile(path)).content;
+      } catch {
+        this.claudeReviewPaths.delete(this.normClaudePath(path));
+        continue;
+      }
+      const before = chooseClaudeBefore(after, after, this.monacoEditor.getBuffer(path));
+      if (!claudeReviewNeeded(before, after)) {
+        this.claudeReviewPaths.delete(this.normClaudePath(path));
+        continue;
+      }
+      visible.push({ path, before, after, existed: true });
+      this.removeReloadBanner(path);
+      this.tabBar?.updateTabContent(tab.id, after);
+      this.tabBar?.updateTabDirty(tab.id, false);
+      this.monacoEditor.stageClaudeReview(path, before, after, {
+        onKeep: () => this.keepClaudeEdit(path),
+        onDiscard: () => { void this.discardClaudeEdit(path, before, true); },
+      });
+    }
+    if (visible.length === 0) return;
+    const activePath = this.activeTab?.type === 'file' ? this.activeTab.filePath : undefined;
+    const focus = visible.find((item) => activePath && sameFilePath(item.path, activePath, ignoreCase)) ?? visible[0];
+    for (const item of visible) {
+      if (item === focus) continue;
+      const open = this.tabBar?.getTabs().some((tab) =>
+        tab.type === 'file' && !!tab.filePath && sameFilePath(tab.filePath, item.path, ignoreCase)
+      );
+      if (!open) await this.openFileFromPath(item.path);
+    }
+    const focusOpen = this.tabBar?.getTabs().some((tab) =>
+      tab.type === 'file' && !!tab.filePath && sameFilePath(tab.filePath, focus.path, ignoreCase)
+    );
+    if (!focusOpen) await this.openFileFromPath(focus.path);
+    else {
+      const tab = this.tabBar?.getTabs().find((item) =>
+        item.type === 'file' && !!item.filePath && sameFilePath(item.filePath, focus.path, ignoreCase)
+      );
+      if (tab && this.activeTab?.id !== tab.id) this.tabBar?.switchTab(tab.id);
+      else this.monacoEditor.stageClaudeReview(focus.path, focus.before, focus.after, {
+        onKeep: () => this.keepClaudeEdit(focus.path),
+        onDiscard: () => { void this.discardClaudeEdit(focus.path, focus.before, focus.existed); },
+      });
+    }
+  }
+
+  private keepClaudeEdit(filePath: string): void {
+    this.claudeReviewPaths.delete(this.normClaudePath(filePath));
+    const ignoreCase = /win/i.test(navigator.platform);
+    const value = this.monacoEditor.getValue();
+    void window.api?.saveFile?.(filePath, value);
+    const tab = this.tabBar?.getTabs().find((item) =>
+      item.type === 'file' && !!item.filePath && sameFilePath(item.filePath, filePath, ignoreCase)
+    );
+    if (tab) {
+      this.tabBar?.updateTabContent(tab.id, value);
+      this.tabBar?.updateTabDirty(tab.id, false);
+    }
+    (window as any).__statusBarAPI?.setStatus('Kept Claude\'s edit');
+  }
+
+  private async discardClaudeEdit(filePath: string, before: string, existed: boolean): Promise<void> {
+    const ignoreCase = /win/i.test(navigator.platform);
+    const tab = this.tabBar?.getTabs().find((item) =>
+      item.type === 'file' && !!item.filePath && sameFilePath(item.filePath, filePath, ignoreCase)
+    );
+    try {
+      if (!existed) {
+        await window.api?.deleteFile?.(filePath, false);
+        if (tab) {
+          this.forceCloseTabId = tab.id;
+          await this.tabBar?.removeTab(tab.id);
+        }
+      } else {
+        await window.api?.saveFile?.(filePath, before);
+        if (tab) {
+          this.tabBar?.updateTabContent(tab.id, before);
+          this.tabBar?.updateTabDirty(tab.id, false);
+        }
+        if (this.monacoEditor.getFilePath() && sameFilePath(this.monacoEditor.getFilePath() as string, filePath, ignoreCase)) {
+          this.monacoEditor.loadFile(filePath, before);
+          this.monacoEditor.markAsSaved();
+        }
+      }
+      this.fileTree.clearClaudeChange(filePath);
+      (window as any).__statusBarAPI?.setStatus('Discarded Claude\'s edit');
+    } catch {
+      (window as any).__statusBarAPI?.setStatus('Could not discard Claude\'s edit');
+    } finally {
+      this.claudeReviewPaths.delete(this.normClaudePath(filePath));
+      this.refreshGitStatus();
+      (window as any).__fileTreeAPI?.refresh?.();
+    }
+  }
+
+  private refreshGitStatus(): void {
+    const root = this.currentFileTreeDisplayRoot || this.workspaceRoot;
+    if (!root || !this.gitEnabled || !window.api?.gitGetStatus) return;
+    void window.api.gitGetStatus(root).then((status) => {
+      if ((this.currentFileTreeDisplayRoot || this.workspaceRoot) !== root) return;
+      appState.gitStatus = status;
+    }).catch(() => {});
+  }
+
+  private updateAiPanelVisibility(): void {
+    const show = this.showAiPanel && this.claudeEnabled;
+    this.aiPanelContainerEl.style.display = show ? 'flex' : 'none';
+    this.aiDividerEl.style.display = show ? 'block' : 'none';
+  }
+
+  private async refreshClaudeAuth(): Promise<void> {
+    const status = await window.api?.claudeStatus?.();
+    if (status) this.aiPanel.setAuth(status);
   }
 
   /** Leave the Git panel when the displayed directory is not a repository. */
@@ -2045,6 +2305,7 @@ export class App extends Component {
 
   private handleExternalFileChange(changedPath: string): void {
     const normalized = changedPath.replace(/\\/g, '/');
+    if (this.claudeBusy || this.claudeReviewPaths.has(this.normClaudePath(changedPath))) return;
     if (this.pendingReloadBanners.has(normalized)) return;
 
     const tabBarAPI = (window as any).__tabBarAPI;
@@ -2130,6 +2391,22 @@ export class App extends Component {
       this.monacoReady = true;
       this.updateContentVisibility();
     }
+  }
+
+  private startAiResize(): void {
+    this.isResizing = true;
+    const onMove = (e: MouseEvent) => {
+      const right = this.aiPanelContainerEl.getBoundingClientRect().right;
+      this.aiPanelWidth = Math.max(240, Math.min(700, right - e.clientX));
+      this.aiPanelContainerEl.style.width = `${this.aiPanelWidth}px`;
+    };
+    const onUp = () => {
+      this.isResizing = false;
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
   }
 
   private startResize(): void {

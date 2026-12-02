@@ -78,6 +78,7 @@ export const NOVI_SHORTCUTS: ShortcutDef[] = [
   { id: 'git-refresh', category: 'novi', label: 'Refresh Git Status', defaultAccelerator: 'CmdOrCtrl+Shift+G' },
   { id: 'cycle-tab-next', category: 'novi', label: 'Cycle to Next Tab', defaultAccelerator: 'CmdOrCtrl+Tab' },
   { id: 'cycle-tab-prev', category: 'novi', label: 'Cycle to Previous Tab', defaultAccelerator: 'CmdOrCtrl+Shift+Tab' },
+  { id: 'toggle-ai-panel', category: 'novi', label: 'Toggle AI Panel', defaultAccelerator: 'CmdOrCtrl+L' },
 ];
 
 /**

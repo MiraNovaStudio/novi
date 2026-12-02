@@ -3,7 +3,7 @@
  * See the LICENSE file in the project root for full license text.
  */
 
-import { app, BrowserWindow, ipcMain, clipboard, dialog, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, clipboard, dialog, Menu, shell, screen } from 'electron';
 import { join, normalize, dirname } from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -15,6 +15,8 @@ import { saveCrashReport, getDiagnosticsInfo, getCrashesDirectory } from './cras
 import { saveRecoveryFiles, getRecoveryFiles, deleteRecoveryFile, clearAllRecoveryFiles, cleanupOldRecoveryFiles } from './recovery';
 import { logSuccess, logError as logFSError } from './services/fs-logger';
 import { gitService, isGitRepository } from './services/git-service';
+import { claudeService } from './services/claude-service';
+import { claudeInstallService } from './services/claude-install-service';
 import { gitWatcher } from './services/git-watcher';
 import { gitCredentialHelper } from './services/git-credential-helper';
 import {
@@ -38,6 +40,7 @@ import { argvForGui, runCliMode } from './cli-mode';
 import { isLocalOsc7Host, OSC7_RE } from './osc7';
 import { loadAllExtensions } from '../core/extension-loader';
 import { applyImageSaveExtension } from '../core/image/image-utils';
+import { growWindowRight, shrinkWindowRight } from '../core/window-grow';
 import { DEBUG } from '../debug';
 import { linuxNeedsSoftwareGl } from './software-gl';
 import { pinNoviUserData } from './user-data';
@@ -1206,6 +1209,19 @@ void app.whenReady().then(() => {
   });
   
   // Browse for executable file (used by settings UI for custom shell paths)
+  ipcMain.handle('browse-for-claude', async () => {
+    if (!mainWindowRef) return null;
+    const result = await dialog.showOpenDialog(mainWindowRef, {
+      title: 'Select Claude Code',
+      properties: ['openFile'],
+      filters: process.platform === 'win32'
+        ? [{ name: 'Claude Code', extensions: ['exe'] }, { name: 'All Files', extensions: ['*'] }]
+        : [{ name: 'All Files', extensions: ['*'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+
   ipcMain.handle('browse-for-executable', async () => {
     if (!mainWindowRef) return null;
     const result = await dialog.showOpenDialog(mainWindowRef, {
@@ -1235,6 +1251,47 @@ void app.whenReady().then(() => {
   });
   ipcMain.handle('git-ssh-password-forget', () => forgetGitSshPassword());
   ipcMain.handle('git-ssh-password-remember', (_e, enabled: unknown) => setGitSshPasswordRemember(!!enabled));
+
+  const sendClaudeInstall = (payload: { received: number; total: number; done?: boolean; error?: string }) => {
+    if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+      mainWindowRef.webContents.send('claude-install-progress', payload);
+    }
+  };
+  ipcMain.handle('claude-install-status', () => claudeInstallService.status());
+  ipcMain.handle('claude-install', async () => {
+    try {
+      const status = await claudeInstallService.install((received, total) => {
+        sendClaudeInstall({ received, total });
+      });
+      sendClaudeInstall({ received: 1, total: 1, done: true });
+      return { ok: true, status };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Download failed.';
+      sendClaudeInstall({ received: 0, total: 0, error: message });
+      return { ok: false, error: message };
+    }
+  });
+  ipcMain.handle('claude-status', () => claudeService.status());
+  ipcMain.handle('claude-login', () => claudeService.startLogin(
+    (text) => {
+      if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+        mainWindowRef.webContents.send('claude-login-output', text);
+      }
+    },
+    (url) => { void shell.openExternal(url); },
+  ));
+  ipcMain.handle('claude-login-submit', (_e, text: unknown) => {
+    if (typeof text === 'string') claudeService.submitLogin(text);
+  });
+  ipcMain.handle('claude-login-cancel', () => {
+    claudeService.cancelLogin();
+  });
+  ipcMain.handle('claude-prompt', (_e, cwd: unknown, prompt: unknown) => {
+    if (typeof cwd !== 'string' || typeof prompt !== 'string' || !prompt.trim()) {
+      return { ok: false, text: 'Missing prompt.' };
+    }
+    return claudeService.prompt(cwd, prompt);
+  });
 
   // terminal-restart IPC removed — shell restart now uses terminalKill + terminalCreate
   // from the renderer side, avoiding session map corruption from async onExit handlers.
@@ -1295,6 +1352,27 @@ void app.whenReady().then(() => {
     }
   });
   
+  ipcMain.handle('window-expand-right', (_e, width: unknown) => {
+    if (!mainWindowRef || mainWindowRef.isDestroyed()) return 0;
+    const growBy = typeof width === 'number' ? width : 0;
+    const current = mainWindowRef.getBounds();
+    const display = screen.getDisplayMatching(current);
+    const next = growWindowRight(
+      current,
+      growBy,
+      display.workArea,
+      mainWindowRef.isFullScreen() || mainWindowRef.isMaximized(),
+    );
+    if (next.grown > 0) mainWindowRef.setBounds(next.bounds);
+    return next.grown;
+  });
+  ipcMain.handle('window-shrink-right', (_e, width: unknown) => {
+    if (!mainWindowRef || mainWindowRef.isDestroyed()) return;
+    if (mainWindowRef.isFullScreen() || mainWindowRef.isMaximized()) return;
+    const shrinkBy = typeof width === 'number' ? width : 0;
+    const minWidth = mainWindowRef.getMinimumSize()[0];
+    mainWindowRef.setBounds(shrinkWindowRight(mainWindowRef.getBounds(), shrinkBy, minWidth));
+  });
   ipcMain.handle('window-is-maximized', () => {
     if (mainWindowRef && !mainWindowRef.isDestroyed()) {
       return mainWindowRef.isMaximized();

@@ -174,6 +174,8 @@ declare global {
       windowMaximize: () => void;
       windowClose: () => void;
       windowIsMaximized: () => Promise<boolean>;
+      windowExpandRight: (width: number) => Promise<number>;
+      windowShrinkRight: (width: number) => Promise<void>;
       toggleFullScreen: () => void;
       quit: () => void;
       // Terminal operations
@@ -182,11 +184,28 @@ declare global {
       terminalResize: (terminalId: string, cols: number, rows: number) => Promise<{ success: boolean }>;
       terminalKill: (terminalId: string) => Promise<{ success: boolean }>;
       browseForExecutable: () => Promise<string | null>;
+      browseForClaude: () => Promise<string | null>;
       browseForSshKey: () => Promise<string | null>;
       gitSshPasswordStatus: () => Promise<GitSshPasswordStatus>;
       gitSshPasswordSave: (password: string) => Promise<{ success: boolean; error?: string }>;
       gitSshPasswordForget: () => Promise<GitSshPasswordStatus>;
       gitSshPasswordRemember: (enabled: boolean) => Promise<GitSshPasswordStatus>;
+      claudeInstallStatus: () => Promise<{ installed: boolean; path: string; version: string | null }>;
+      claudeInstall: () => Promise<{ ok: boolean; status?: { installed: boolean; path: string; version: string | null }; error?: string }>;
+      onClaudeInstallProgress: (callback: (progress: { received: number; total: number; done?: boolean; error?: string }) => void) => void;
+      removeClaudeInstallProgressListener: () => void;
+      claudeStatus: () => Promise<{ installed: boolean; signedIn: boolean; detail: string; binary?: string }>;
+      claudeLogin: () => Promise<{ started: boolean; error?: string }>;
+      claudeLoginSubmit: (text: string) => Promise<void>;
+      claudeLoginCancel: () => Promise<void>;
+      claudePrompt: (cwd: string, prompt: string) => Promise<{
+        ok: boolean;
+        text: string;
+        files?: string[];
+        reviews?: { path: string; before: string; after: string; existed: boolean }[];
+      }>;
+      onClaudeLoginOutput: (callback: (text: string) => void) => void;
+      removeClaudeLoginOutputListener: () => void;
       terminalOnData: (callback: (terminalId: string, data: string) => void) => void;
       terminalRemoveDataListener: () => void;
       terminalOnPwd: (callback: (terminalId: string, pwd: string) => void) => void;
