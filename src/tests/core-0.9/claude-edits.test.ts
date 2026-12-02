@@ -4,12 +4,25 @@
 
 import {
   parseClaudeStream,
+  claudePromptArgs,
+  claudeResumeFailed,
+  sessionIdFromStream,
   claudeTreeMark,
   changedLineRanges,
+  claudeReviewZones,
+  claudeEditHunks,
+  applyClaudeHunk,
+  claudeScrollLineAfterHunk,
   chooseClaudeBefore,
   editsFromStreamLine,
   noteClaudeStreamLine,
   reviewFromSnapshot,
+  claudeProjectSlug,
+  claudeProjectDirMatches,
+  claudeSessionSummary,
+  collectClaudeSessions,
+  validPendingReviews,
+  pendingReviewMatchesDisk,
   type ClaudeReviewBuild,
 } from '../../core/claude-edits';
 import { claudeReviewBar } from '../../renderer/components/MonacoEditor';
@@ -37,11 +50,58 @@ describe('claude edits', () => {
     });
   });
 
+  it('resumes the same Claude Code session on the next prompt', () => {
+    expect(claudePromptArgs('add a line', null)).not.toContain('--resume');
+    expect(claudePromptArgs('undo that', 'sess-1')).toEqual([
+      '-p', 'undo that', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--resume', 'sess-1',
+    ]);
+    const stdout = [
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-1' }),
+      JSON.stringify({ type: 'result', result: 'Added the lines.', session_id: 'sess-1' }),
+    ].join('\n');
+    expect(sessionIdFromStream(stdout)).toBe('sess-1');
+    expect(claudeResumeFailed('No conversation found with session ID sess-1')).toBe(true);
+    expect(claudeResumeFailed('Added the lines.')).toBe(false);
+  });
+
+  it('lists saved Claude sessions for a folder and keeps an edit only while the file still matches', () => {
+    expect(claudeProjectSlug('C:\\Users\\Aeonath\\work\\novi')).toBe('C--Users-Aeonath-work-novi');
+    expect(claudeProjectDirMatches('c--Users-Aeonath-work-novi', 'C--Users-Aeonath-work-novi', true)).toBe(true);
+    expect(claudeProjectDirMatches('C--Users-Aeonath-work-other', 'C--Users-Aeonath-work-novi', true)).toBe(false);
+    const transcript = [
+      JSON.stringify({ type: 'user', isMeta: true, message: { content: '<local-command-caveat>ignore' } }),
+      JSON.stringify({ type: 'user', message: { content: '<command-name>/login</command-name>' } }),
+      JSON.stringify({ type: 'user', message: { content: 'add a test section' } }),
+    ].join('\n');
+    expect(claudeSessionSummary(transcript)).toBe('add a test section');
+    expect(claudeSessionSummary(JSON.stringify({ type: 'user', message: { content: 'x'.repeat(80) } }))).toBe(`${'x'.repeat(72)}…`);
+    const older = '11111111-1111-4111-8111-111111111111';
+    const newer = '22222222-2222-4222-8222-222222222222';
+    expect(collectClaudeSessions([
+      { name: `${older}.jsonl`, mtimeMs: 10, jsonl: JSON.stringify({ type: 'user', message: { content: 'first' } }) },
+      { name: 'notes.jsonl', mtimeMs: 50, jsonl: '' },
+      { name: `${newer}.jsonl`, mtimeMs: 20, jsonl: JSON.stringify({ type: 'user', message: { content: 'second' } }) },
+      { name: `${newer}.jsonl`, mtimeMs: 5, jsonl: JSON.stringify({ type: 'user', message: { content: 'duplicate' } }) },
+    ])).toEqual([
+      { id: newer, summary: 'second', lastModified: 20 },
+      { id: older, summary: 'first', lastModified: 10 },
+    ]);
+    expect(validPendingReviews([
+      { path: 'a.js', before: 'a\n', after: 'b\n', existed: false },
+      { path: 'same.js', before: 'a\n', after: 'a\n', existed: true },
+      { path: '', before: 'a\n', after: 'b\n', existed: true },
+    ])).toEqual([{ path: 'a.js', before: 'a\n', after: 'b\n', existed: false }]);
+    expect(pendingReviewMatchesDisk('b\n', 'b\n')).toBe(true);
+    expect(pendingReviewMatchesDisk('b\n', 'changed\n')).toBe(false);
+    expect(pendingReviewMatchesDisk('b\n', null)).toBe(false);
+  });
+
   it('marks the version line Claude changed and keeps the buttons under it', () => {
     const before = '{\n  "version": "0.3.1",\n}\n';
     const after = '{\n  "version": "0.3.2",\n}\n';
     expect(changedLineRanges(before, after)).toEqual({
       ranges: [{ start: 2, end: 2 }],
+      removed: [{ afterLine: 1, lines: ['  "version": "0.3.1",'] }],
       buttonAfterLine: 2,
     });
   });
@@ -51,7 +111,55 @@ describe('claude edits', () => {
       { start: 2, end: 2 },
       { start: 4, end: 4 },
     ]);
-    expect(changedLineRanges('a\nb\nc\n', 'a\nc\n')).toEqual({ ranges: [], buttonAfterLine: 1 });
+    expect(changedLineRanges('a\nb\nc\n', 'a\nc\n')).toEqual({
+      ranges: [],
+      removed: [{ afterLine: 1, lines: ['b'] }],
+      buttonAfterLine: 1,
+    });
+  });
+
+  it('keeps one button row under the lines Claude removed', () => {
+    const review = changedLineRanges('# intro\n## Test\nline one\nline two\n# next\n', '# intro\n# next\n');
+    expect(review.removed).toEqual([{ afterLine: 1, lines: ['## Test', 'line one', 'line two'] }]);
+    expect(claudeReviewZones(review, 2)).toEqual([
+      { afterLine: 1, lines: ['## Test', 'line one', 'line two'], buttons: true },
+    ]);
+    const edited = changedLineRanges('{\n  "version": "0.3.1",\n}\n', '{\n  "version": "0.3.2",\n}\n');
+    expect(claudeReviewZones(edited, 3)).toEqual([
+      { afterLine: 1, lines: ['  "version": "0.3.1",'], buttons: true },
+    ]);
+    expect(claudeReviewZones(changedLineRanges('a\nc\n', 'a\nb\nc\nd\n'), 4)).toEqual([
+      { afterLine: 2, lines: [], buttons: true },
+      { afterLine: 4, lines: [], buttons: true },
+    ]);
+    const replaced = changedLineRanges('a\nb\nc\nd\ne\n', 'a\nB\nc\nD\ne\n');
+    expect(claudeReviewZones(replaced, 5).filter((zone) => zone.buttons)).toHaveLength(2);
+    expect(claudeEditHunks('a\nb\nc\nd\ne\n', 'a\nB\nc\nD\ne\n')).toHaveLength(2);
+    expect(claudeEditHunks('a\nc\n', 'a\nb\nc\nd\n')).toHaveLength(2);
+  });
+
+  it('keeps or discards one edit and leaves the others', () => {
+    const before = 'a\nb\nc\nd\ne\n';
+    const after = 'a\nB\nc\nD\ne\n';
+    expect(applyClaudeHunk(before, after, 0, 'discard')).toEqual({ before, after: 'a\nb\nc\nD\ne\n' });
+    expect(applyClaudeHunk(before, after, 1, 'keep')).toEqual({ before: 'a\nb\nc\nD\ne\n', after });
+    expect(applyClaudeHunk('a\nc\n', 'a\nb\nc\nd\n', 0, 'keep')).toEqual({ before: 'a\nb\nc\n', after: 'a\nb\nc\nd\n' });
+    expect(applyClaudeHunk('a\nc\n', 'a\nb\nc\nd\n', 1, 'discard')).toEqual({ before: 'a\nc\n', after: 'a\nb\nc\n' });
+    expect(applyClaudeHunk('a\nb\nc\n', 'a\nc\n', 0, 'discard')).toEqual({ before: 'a\nb\nc\n', after: 'a\nb\nc\n' });
+    expect(applyClaudeHunk('a\nb\nc\n', 'a\nc\n', 0, 'keep')).toEqual({ before: 'a\nc\n', after: 'a\nc\n' });
+  });
+
+  it('keeps the same editor line when one edit is kept or discarded', () => {
+    const hunks = claudeEditHunks('a\nb\nc\nd\ne\n', 'a\nB\nc\nD\ne\n');
+    expect(claudeScrollLineAfterHunk(5, hunks[0], 'keep')).toBe(5);
+    expect(claudeScrollLineAfterHunk(5, hunks[0], 'discard')).toBe(5);
+    expect(claudeScrollLineAfterHunk(2, hunks[0], 'discard')).toBe(2);
+    const added = claudeEditHunks('a\nc\n', 'a\nb\nc\nd\n');
+    expect(claudeScrollLineAfterHunk(4, added[0], 'discard')).toBe(3);
+    expect(claudeScrollLineAfterHunk(2, added[0], 'discard')).toBe(2);
+    const removed = claudeEditHunks('a\nb\nc\n', 'a\nc\n')[0];
+    expect(claudeScrollLineAfterHunk(2, removed, 'discard')).toBe(3);
+    expect(claudeScrollLineAfterHunk(1, removed, 'discard')).toBe(1);
   });
 
   it('reads the old text from the edit, even when the file was already overwritten', () => {
@@ -103,11 +211,10 @@ describe('claude edits', () => {
     expect(choice).toBe('discard');
   });
 
-  it('marks a changed file only when git is not already coloring it', () => {
-    expect(claudeTreeMark('/notes/todo.txt', false, ['/notes/todo.txt'], false, false)).toBe(true);
-    expect(claudeTreeMark('/notes/todo.txt', false, ['/notes/todo.txt'], true, false)).toBe(false);
-    expect(claudeTreeMark('/notes', true, ['/notes/todo.txt'], false, false)).toBe(true);
-    expect(claudeTreeMark('/notes/other.txt', false, ['/notes/todo.txt'], false, false)).toBe(false);
+  it('marks a changed file even when git is already coloring it', () => {
+    expect(claudeTreeMark('/notes/todo.txt', false, ['/notes/todo.txt'], false)).toBe(true);
+    expect(claudeTreeMark('/notes', true, ['/notes/todo.txt'], false)).toBe(true);
+    expect(claudeTreeMark('/notes/other.txt', false, ['/notes/todo.txt'], false)).toBe(false);
   });
 
   it('grows a window to the right and leaves a fullscreen window alone', () => {
@@ -145,12 +252,11 @@ describe('FileTree Claude change mark', () => {
     appState.gitStatus = null;
   });
 
-  it('shows a mark on a file outside git coloring and skips one git already marks', async () => {
+  it('keeps Claude\'s mark beside a file git is already coloring, and drops it when the edit is accepted', async () => {
     fileTree = new FileTree({ initialPath: root, driveFileWatcher: false, showGitToggle: false });
     fileTree.mount(container);
     await new Promise((resolve) => setTimeout(resolve, 0));
     fileTree.noteClaudeChanges([`${root}/todo.txt`, `${root}/tracked.txt`]);
-    expect(container.querySelector('[data-claude-change]')).not.toBeNull();
 
     const gitStatus: GitStatus = {
       isRepo: true,
@@ -161,10 +267,17 @@ describe('FileTree Claude change mark', () => {
     };
     appState.gitStatus = gitStatus;
     fileTree.noteClaudeChanges([`${root}/tracked.txt`]);
-    const rows = Array.from(container.querySelectorAll('[data-filetree-node]'));
-    const tracked = rows.find((row) => row.textContent?.includes('tracked.txt'));
-    const todo = rows.find((row) => row.textContent?.includes('todo.txt'));
-    expect(tracked?.querySelector('[data-claude-change]')).toBeNull();
-    expect(todo?.querySelector('[data-claude-change]')).not.toBeNull();
+    const rowFor = (name: string) => Array.from(container.querySelectorAll('[data-filetree-node]'))
+      .find((row) => row.textContent?.includes(name));
+    const tracked = rowFor('tracked.txt');
+    const trackedName = Array.from(tracked?.querySelectorAll('span') ?? []).find((span) => span.textContent === 'tracked.txt');
+    expect(trackedName?.style.color).toBe('rgb(226, 192, 141)');
+    const trackedMark = tracked?.querySelector('[data-claude-change]') as HTMLElement | undefined;
+    expect(trackedMark?.style.color).toBe('rgb(224, 123, 57)');
+    expect(rowFor('todo.txt')?.querySelector('[data-claude-change]')).not.toBeNull();
+
+    fileTree.clearClaudeChange(`${root}/tracked.txt`);
+    expect(rowFor('tracked.txt')?.querySelector('[data-claude-change]')).toBeNull();
+    expect(rowFor('todo.txt')?.querySelector('[data-claude-change]')).not.toBeNull();
   });
 });

@@ -19,16 +19,21 @@ export interface WorkspaceState {
     filePath: string;
     content?: string;
     isDirty?: boolean;
+    /** File tree folder this editor tab was showing. */
+    treeRoot?: string;
   }>;
   openTerminals: Array<{
     id: string;
     name: string;
+    /** Directory the shell should cd back to. */
+    cwd?: string;
   }>;
   activeTabId: string | null;
   activeTabType: 'file' | 'terminal' | null;
   layout: {
     showGitPanel: boolean;
     gitPanelCollapsed?: boolean;
+    showAiPanel?: boolean;
   };
   gitBranch?: string;
   homeTerminalCwd?: string;
@@ -90,6 +95,7 @@ export class WorkspaceManager {
       lines.push(`activeTabId=${state.activeTabId || ''}`);
       lines.push(`activeTabType=${state.activeTabType || ''}`);
       lines.push(`showGitPanel=${state.layout.showGitPanel}`);
+      lines.push(`showAiPanel=${state.layout.showAiPanel === true}`);
       lines.push(`lastSaved=${new Date().toISOString()}`);
       
       // Open files (store as delimited list of paths)
@@ -99,10 +105,12 @@ export class WorkspaceManager {
       // Open files dirty state (parallel array)
       const dirtyStates = state.openFiles.map(f => f.isDirty ? '1' : '0').join('|');
       lines.push(`openFilesDirty=${dirtyStates}`);
+      lines.push(`openFileTrees=${state.openFiles.map(f => f.treeRoot || '').join('|')}`);
       
-      // Terminal IDs
+      // Terminal IDs and the directory each shell was in
       const terminalIds = state.openTerminals.map(t => t.id).join('|');
       lines.push(`openTerminals=${terminalIds}`);
+      lines.push(`openTerminalCwds=${state.openTerminals.map(t => t.cwd || '').join('|')}`);
       
       // Home terminal CWD
       lines.push(`homeTerminalCwd=${state.homeTerminalCwd || ''}`);
@@ -150,16 +158,20 @@ export class WorkspaceManager {
       // Reconstruct WorkspaceState
       const openFilePaths = config.openFiles ? config.openFiles.split('|').filter(p => p) : [];
       const dirtyStates = config.openFilesDirty ? config.openFilesDirty.split('|') : [];
+      const fileTrees = config.openFileTrees !== undefined ? config.openFileTrees.split('|') : [];
       
       const openFiles = openFilePaths.map((filePath, i) => ({
         filePath,
         isDirty: dirtyStates[i] === '1',
+        treeRoot: fileTrees[i] || undefined,
       }));
       
       const terminalIds = config.openTerminals ? config.openTerminals.split('|').filter(id => id) : [];
-      const openTerminals = terminalIds.map(id => ({
+      const terminalCwds = config.openTerminalCwds !== undefined ? config.openTerminalCwds.split('|') : [];
+      const openTerminals = terminalIds.map((id, i) => ({
         id,
         name: 'bash',
+        cwd: terminalCwds[i] || undefined,
       }));
       
       const state: WorkspaceState = {
@@ -171,6 +183,7 @@ export class WorkspaceManager {
         activeTabType: (config.activeTabType as any) || null,
         layout: {
           showGitPanel: config.showGitPanel === 'true',
+          showAiPanel: config.showAiPanel === 'true',
         },
         lastSaved: config.lastSaved || new Date().toISOString(),
       };

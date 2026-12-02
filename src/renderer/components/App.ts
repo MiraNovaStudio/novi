@@ -19,8 +19,8 @@ import { MonacoEditor } from './MonacoEditor.js';
 import { ImageEditor } from './ImageEditor.js';
 import { planImageEditorSync } from './image-editor-sync.js';
 import { FileTree } from './FileTree.js';
-import { resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from './file-tree-root.js';
-import { shouldShowHomeOnRestore } from './workspace-restore.js';
+import { adoptFileTreeRoot, fileIsUnderRoot, resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from './file-tree-root.js';
+import { shouldRestoreAiPanel, shouldShowHomeOnRestore } from './workspace-restore.js';
 import { GitPanel } from './GitPanel.js';
 import { AiPanel, aiPanelKeepsClipboard } from './AiPanel.js';
 import { Terminal } from './Terminal.js';
@@ -33,7 +33,7 @@ import { SavePrompt, type SavePromptCallbacks } from './SavePrompt.js';
 import type { ActionContext } from './actions.js';
 import { ensureReady, waitForMultipleReady } from '../utils/ready-events.js';
 import { isImageFile, getMimeType } from '../../core/image/image-utils.js';
-import { chooseClaudeBefore, claudeReviewNeeded, sameFilePath, type ClaudeFileReview } from '../../core/claude-edits.js';
+import { chooseClaudeBefore, claudeReviewNeeded, pendingReviewMatchesDisk, sameFilePath, type ClaudeFileReview } from '../../core/claude-edits.js';
 import {
   computeEffectiveAccelerator, acceleratorFromKeyboardEvent, normalizeAccelerator,
   defaultKeyboardShortcutsSettings, mergeKeyboardShortcutsSettings,
@@ -56,11 +56,18 @@ export class App extends Component {
   private showGitPanel = false;
   private gitEnabled = true;
   private showAiPanel = false;
+  /** True when the saved session left the AI panel open. Applied once Claude's setting is known. */
+  private savedAiPanelOpen = false;
   private aiPanelWidth = 340;
   private aiWindowGrowth = 0;
   private claudeEnabled = false;
   private claudeBusy = false;
   private claudeReviewPaths = new Set<string>();
+  /** Keep / Discard pairs that still have to survive a restart. */
+  private pendingClaudeReviews: ClaudeFileReview[] = [];
+  private pendingReviewsRestored = false;
+  /** Editor tabs from the saved session finish restoring before pending reviews open. */
+  private filesRestoreDone: Promise<void> = Promise.resolve();
   private workspaceRoot: string | null = null;
   private userHomeDir: string | null = null;
   private activeTab: ActiveTab | null = null;
@@ -148,8 +155,7 @@ export class App extends Component {
     this.mountChildComponents();
     this.setupIpcListeners();
     this.setupKeyboardShortcuts();
-    this.loadSettings();
-    this.loadWorkspace();
+    void this.restoreSession();
     this.checkMonaco();
   }
 
@@ -612,8 +618,11 @@ export class App extends Component {
       const enabled = (event as CustomEvent<{ enabled?: boolean }>).detail?.enabled === true;
       this.claudeEnabled = enabled;
       if (!enabled) {
-        this.showAiPanel = false;
-        this.updateAiPanelVisibility();
+        this.savedAiPanelOpen = false;
+        if (this.showAiPanel) void this.closeAiPanel();
+        else this.updateAiPanelVisibility();
+      } else {
+        void this.restorePendingClaudeReviews();
       }
     };
     window.addEventListener('novi-claude-enabled-changed', claudeHandler);
@@ -955,6 +964,13 @@ export class App extends Component {
   // Workspace save/restore
   // ============================================================
 
+  /** Settings first, then the saved session, so the AI panel can reopen with Claude still enabled. */
+  private async restoreSession(): Promise<void> {
+    await this.loadSettings();
+    await this.loadWorkspace();
+    void this.restorePendingClaudeReviews();
+  }
+
   private async loadWorkspace(): Promise<void> {
     if (!window.api?.workspaceLoad || !window.api?.getCommandLineArgs) {
       await this.ensureDefaultHomeRoot();
@@ -1000,6 +1016,9 @@ export class App extends Component {
         }
       }
       if (workspace.layout) this.showGitPanel = workspace.layout.showGitPanel;
+      this.claudeEnabled = (await window.api?.getSetting<boolean>('claudeEnabled', false)) === true;
+      this.savedAiPanelOpen = workspace.layout?.showAiPanel === true;
+      this.applyRestoredAiPanel();
 
       await ensureReady('tabbar-ready');
 
@@ -1013,7 +1032,7 @@ export class App extends Component {
 
       // Restore files
       if (workspace.openFiles?.length) {
-        waitForMultipleReady(['monaco-ready', 'tabbar-ready']).then(async () => {
+        this.filesRestoreDone = waitForMultipleReady(['monaco-ready', 'tabbar-ready']).then(async () => {
           const monacoAPI = (window as any).__monacoEditorAPI;
           const tabBarAPI = (window as any).__tabBarAPI;
           if (!monacoAPI || !tabBarAPI || !window.api?.readFile) return;
@@ -1025,7 +1044,9 @@ export class App extends Component {
             try {
               const fileData = await window.api.readFile(file.filePath);
               const fileName = file.filePath.split(/[\\/]/).pop() || 'untitled';
-              tabBarAPI.addTab({ id: `tab-${Date.now()}-${i}`, type: 'file', filePath: file.filePath, fileName, isDirty: false, content: fileData.content, language: 'typescript' });
+              const tabId = `tab-${Date.now()}-${i}`;
+              tabBarAPI.addTab({ id: tabId, type: 'file', filePath: file.filePath, fileName, isDirty: false, content: fileData.content, language: 'typescript' });
+              if (file.treeRoot) this.fileTabToTreeRoot = { ...this.fileTabToTreeRoot, [tabId]: file.treeRoot };
               count++;
             } catch (error) {
               console.error(`[App] Failed to restore file: ${file.filePath}`, error);
@@ -1121,9 +1142,17 @@ export class App extends Component {
     console.log('[App] Initial terminal tab created');
   }
 
-  private saveWorkspaceDebounced = this.debounce(() => this.saveWorkspace(), 1000);
+  private saveWorkspaceDebounced = this.debounce(() => { void this.saveWorkspace(); }, 1000);
+  /** Older saves wait their turn so a closed-panel snapshot cannot overwrite a later open one. */
+  private workspaceSaveChain: Promise<void> = Promise.resolve();
 
-  private async saveWorkspace(): Promise<void> {
+  private saveWorkspace(): Promise<void> {
+    const job = this.workspaceSaveChain.then(() => this.persistWorkspace());
+    this.workspaceSaveChain = job.then(() => undefined, () => undefined);
+    return job;
+  }
+
+  private async persistWorkspace(): Promise<void> {
     if (!window.api?.workspaceSave) return;
     const keeptabs = await window.api.getSetting<boolean>('keeptabs', true);
     if (!keeptabs) return;
@@ -1132,10 +1161,18 @@ export class App extends Component {
       const tabBarAPI = (window as any).__tabBarAPI;
       const tabs = tabBarAPI?.getTabs() || [];
       const fileTabs = tabs.filter((t: any) => t.type === 'file');
-      const openFiles = fileTabs.map((t: any) => ({ filePath: t.filePath, content: t.content, isDirty: t.isDirty }));
+      const openFiles = fileTabs.map((t: any) => ({
+        filePath: t.filePath,
+        content: t.content,
+        isDirty: t.isDirty,
+        treeRoot: this.fileTabToTreeRoot[t.id] || '',
+      }));
       const activeFileIndex = this.activeTab?.type === 'file' ? fileTabs.findIndex((t: any) => t.id === this.activeTab!.id) : -1;
       const openImages = tabs.filter((t: any) => t.type === 'image').map((t: any) => ({ filePath: t.filePath, fileName: t.fileName }));
-      const openTerminals = this.terminalTabs.map(t => ({ id: t.id, name: t.fileName, cwd: this.terminalFileTreeRoots[t.id]?.cwd || '' }));
+      const openTerminals = this.terminalTabs.map(t => {
+        const roots = this.terminalFileTreeRoots[t.id];
+        return { id: t.id, name: t.fileName, cwd: roots?.overriddenRoot || roots?.cwd || '' };
+      });
 
       await window.api.workspaceSave({
         workspaceRoot: this.workspaceRoot,
@@ -1143,7 +1180,7 @@ export class App extends Component {
         activeTabId: this.activeTab?.id || null,
         activeTabType: this.activeTab?.type || null,
         activeFileIndex,
-        layout: { showGitPanel: this.showGitPanel },
+        layout: { showGitPanel: this.showGitPanel, showAiPanel: this.showAiPanel },
         lastSaved: new Date().toISOString(),
       });
     } catch (error) {
@@ -1274,22 +1311,36 @@ export class App extends Component {
     else void this.openAiPanel();
   }
 
-  private async openAiPanel(): Promise<void> {
+  private async openAiPanel(options?: { restore?: boolean }): Promise<void> {
     const wasOpen = this.showAiPanel;
     this.showAiPanel = true;
     this.updateAiPanelVisibility();
     void this.refreshClaudeAuth();
     if (wasOpen) return;
+    if (options?.restore) {
+      this.aiWindowGrowth = this.aiPanelWidth;
+      return;
+    }
+    void this.saveWorkspace();
     const grown = await window.api?.windowExpandRight?.(this.aiPanelWidth);
     this.aiWindowGrowth = typeof grown === 'number' ? grown : 0;
   }
 
   private async closeAiPanel(): Promise<void> {
+    this.savedAiPanelOpen = false;
     this.showAiPanel = false;
     this.updateAiPanelVisibility();
+    void this.saveWorkspace();
     const giveBack = this.aiWindowGrowth;
     this.aiWindowGrowth = 0;
     if (giveBack > 0) await window.api?.windowShrinkRight?.(giveBack);
+  }
+
+  /** Open the AI panel after both the saved session and the Claude setting are in. */
+  private applyRestoredAiPanel(): void {
+    if (!shouldRestoreAiPanel(this.savedAiPanelOpen, this.claudeEnabled) || this.showAiPanel) return;
+    this.savedAiPanelOpen = false;
+    void this.openAiPanel({ restore: true });
   }
 
   private normClaudePath(filePath: string): string {
@@ -1328,10 +1379,7 @@ export class App extends Component {
         this.tabBar?.updateTabContent(tab.id, review.after);
         this.tabBar?.updateTabDirty(tab.id, false);
       }
-      this.monacoEditor.stageClaudeReview(path, before, review.after, {
-        onKeep: () => this.keepClaudeEdit(path),
-        onDiscard: () => { void this.discardClaudeEdit(path, before, review.existed); },
-      });
+      this.monacoEditor.stageClaudeReview(path, before, review.after, this.claudeReviewHooks(path, review.existed));
     }
     for (const file of files) {
       if (isImageFile(file)) continue;
@@ -1358,12 +1406,10 @@ export class App extends Component {
       this.removeReloadBanner(path);
       this.tabBar?.updateTabContent(tab.id, after);
       this.tabBar?.updateTabDirty(tab.id, false);
-      this.monacoEditor.stageClaudeReview(path, before, after, {
-        onKeep: () => this.keepClaudeEdit(path),
-        onDiscard: () => { void this.discardClaudeEdit(path, before, true); },
-      });
+      this.monacoEditor.stageClaudeReview(path, before, after, this.claudeReviewHooks(path, true));
     }
     if (visible.length === 0) return;
+    this.rememberPendingReviews(visible);
     const activePath = this.activeTab?.type === 'file' ? this.activeTab.filePath : undefined;
     const focus = visible.find((item) => activePath && sameFilePath(item.path, activePath, ignoreCase)) ?? visible[0];
     for (const item of visible) {
@@ -1382,15 +1428,118 @@ export class App extends Component {
         item.type === 'file' && !!item.filePath && sameFilePath(item.filePath, focus.path, ignoreCase)
       );
       if (tab && this.activeTab?.id !== tab.id) this.tabBar?.switchTab(tab.id);
-      else this.monacoEditor.stageClaudeReview(focus.path, focus.before, focus.after, {
-        onKeep: () => this.keepClaudeEdit(focus.path),
-        onDiscard: () => { void this.discardClaudeEdit(focus.path, focus.before, focus.existed); },
+      else this.monacoEditor.stageClaudeReview(focus.path, focus.before, focus.after, this.claudeReviewHooks(focus.path, focus.existed));
+    }
+  }
+
+  private rememberPendingReviews(reviews: ClaudeFileReview[]): void {
+    const ignoreCase = /win/i.test(navigator.platform);
+    for (const review of reviews) {
+      this.pendingClaudeReviews = this.pendingClaudeReviews.filter(
+        (item) => !sameFilePath(item.path, review.path, ignoreCase),
+      );
+      this.pendingClaudeReviews.push({
+        path: review.path,
+        before: review.before,
+        after: review.after,
+        existed: review.existed,
       });
     }
+    void window.api?.claudePendingSave?.(this.pendingClaudeReviews);
+  }
+
+  private forgetPendingReview(filePath: string): void {
+    const ignoreCase = /win/i.test(navigator.platform);
+    const next = this.pendingClaudeReviews.filter((item) => !sameFilePath(item.path, filePath, ignoreCase));
+    if (next.length === this.pendingClaudeReviews.length) return;
+    this.pendingClaudeReviews = next;
+    void window.api?.claudePendingSave?.(this.pendingClaudeReviews);
+  }
+
+  /** Put Keep and Discard back on files whose Claude edit is still the copy on disk. */
+  private async restorePendingClaudeReviews(): Promise<void> {
+    if (!this.claudeEnabled || this.pendingReviewsRestored) return;
+    this.pendingReviewsRestored = true;
+    await this.filesRestoreDone.catch(() => {});
+    try {
+      await waitForMultipleReady(['monaco-ready', 'tabbar-ready']);
+    } catch {
+      return;
+    }
+    const saved = await window.api?.claudePendingLoad?.();
+    if (!saved?.length) return;
+    const ignoreCase = /win/i.test(navigator.platform);
+    for (const review of saved) {
+      let disk: string | null = null;
+      try {
+        disk = (await window.api?.readFile?.(review.path))?.content ?? null;
+      } catch {
+        disk = null;
+      }
+      if (!pendingReviewMatchesDisk(review.after, disk)) continue;
+      if (this.pendingClaudeReviews.some((item) => sameFilePath(item.path, review.path, ignoreCase))) continue;
+      this.pendingClaudeReviews.push(review);
+    }
+    void window.api?.claudePendingSave?.(this.pendingClaudeReviews);
+    if (this.pendingClaudeReviews.length === 0) return;
+    await this.noteClaudeFileChanges(
+      this.pendingClaudeReviews.map((review) => review.path),
+      this.pendingClaudeReviews,
+    );
+  }
+
+  private claudeReviewHooks(filePath: string, existed: boolean): {
+    onKeep: () => void;
+    onDiscard: () => void;
+    onChange: (next: { before: string; after: string; done: boolean; action: 'keep' | 'discard' }) => void;
+  } {
+    return {
+      onKeep: () => this.keepClaudeEdit(filePath),
+      onDiscard: () => { void this.discardClaudeEdit(filePath, '', existed); },
+      onChange: (next) => { void this.onClaudeHunkResolved(filePath, existed, next); },
+    };
+  }
+
+  /** One Keep or Discard row. A finished review still clears the file; a partial one leaves the rest. */
+  private async onClaudeHunkResolved(
+    filePath: string,
+    existed: boolean,
+    next: { before: string; after: string; done: boolean; action: 'keep' | 'discard' },
+  ): Promise<void> {
+    if (!next.done) {
+      this.rememberPendingReviews([{ path: filePath, before: next.before, after: next.after, existed }]);
+      if (next.action === 'discard') {
+        await window.api?.saveFile?.(filePath, next.after);
+        const ignoreCase = /win/i.test(navigator.platform);
+        const tab = this.tabBar?.getTabs().find((item) =>
+          item.type === 'file' && !!item.filePath && sameFilePath(item.filePath, filePath, ignoreCase)
+        );
+        if (tab) {
+          this.tabBar?.updateTabContent(tab.id, next.after);
+          this.tabBar?.updateTabDirty(tab.id, false);
+        }
+        this.refreshGitStatus();
+        (window as any).__statusBarAPI?.setStatus('Discarded one edit');
+      } else {
+        (window as any).__statusBarAPI?.setStatus('Kept one edit');
+      }
+      return;
+    }
+    if (next.action === 'keep') {
+      this.keepClaudeEdit(filePath);
+      return;
+    }
+    if (!existed && next.after === '') {
+      await this.discardClaudeEdit(filePath, '', false);
+      return;
+    }
+    await this.discardClaudeEdit(filePath, next.after, true);
   }
 
   private keepClaudeEdit(filePath: string): void {
     this.claudeReviewPaths.delete(this.normClaudePath(filePath));
+    this.forgetPendingReview(filePath);
+    this.fileTree.clearClaudeChange(filePath);
     const ignoreCase = /win/i.test(navigator.platform);
     const value = this.monacoEditor.getValue();
     void window.api?.saveFile?.(filePath, value);
@@ -1428,6 +1577,7 @@ export class App extends Component {
         }
       }
       this.fileTree.clearClaudeChange(filePath);
+      this.forgetPendingReview(filePath);
       (window as any).__statusBarAPI?.setStatus('Discarded Claude\'s edit');
     } catch {
       (window as any).__statusBarAPI?.setStatus('Could not discard Claude\'s edit');
@@ -1595,7 +1745,30 @@ export class App extends Component {
   // Tab callbacks
   // ============================================================
 
+  /** The folder the file tree is actually showing, which can differ from the resolved root. */
+  private visibleFileTreeRoot(): string | null {
+    return this.fileTreeReportedRoot || this.currentFileTreeDisplayRoot;
+  }
+
+  /** Prefer the folder on screen when the file lives there, so the tree does not jump home. */
+  private treeRootForFile(filePath: string): string | null {
+    const visible = this.visibleFileTreeRoot();
+    const ignoreCase = /win/i.test(navigator.platform);
+    if (visible && fileIsUnderRoot(filePath, visible, ignoreCase)) return visible;
+    return this.currentFileTreeDisplayRoot;
+  }
+
   private onTabSwitch(tab: Tab): void {
+    if ((tab.type === 'file' || tab.type === 'image') && tab.filePath) {
+      const nextRoot = adoptFileTreeRoot({
+        homeRoot: resolveHomeFileTreeRoot(this.workspaceRoot, this.userHomeDir),
+        boundRoot: this.fileTabToTreeRoot[tab.id] ?? null,
+        visibleRoot: this.visibleFileTreeRoot(),
+        filePath: tab.filePath,
+        ignoreCase: /win/i.test(navigator.platform),
+      });
+      if (nextRoot) this.fileTabToTreeRoot = { ...this.fileTabToTreeRoot, [tab.id]: nextRoot };
+    }
     this.previousActiveTabId = this.activeTab?.id ?? null;
     console.log('[App] Tab switched to:', tab.fileName, 'type:', tab.type);
     this.setActiveTab({
@@ -1718,7 +1891,7 @@ export class App extends Component {
     // on screen first (the terminal's tree when Terminal follows tree is on).
     // Reading it after the switch sees the new file tab, which has no binding
     // yet and falls through to the home tree.
-    const inheritedRoot = this.currentFileTreeDisplayRoot;
+    const inheritedRoot = this.treeRootForFile(filePath);
     try {
       this.showWelcome = false;
       this.updateContentVisibility();
@@ -1811,7 +1984,7 @@ export class App extends Component {
       const fileName = filePath.split(/[\\/]/).pop() || 'untitled';
       const tabId = `tab-${Date.now()}`;
       tabBarAPI.addTab({ id: tabId, type: 'file', filePath, fileName, isDirty: false, content: fileData.content, language: 'typescript' });
-      const root = this.currentFileTreeDisplayRoot;
+      const root = this.treeRootForFile(filePath);
       if (root) this.fileTabToTreeRoot = { ...this.fileTabToTreeRoot, [tabId]: root };
       this.setActiveTab({ id: tabId, type: 'file' });
     } catch (error) {

@@ -13,7 +13,7 @@ import { bus } from '../core/event-bus.js';
 import { EditorService } from '../services/editor-service.js';
 import { markReady } from '../utils/ready-events.js';
 import { convertTmToMonarch } from '../../core/tm-to-monarch.js';
-import { changedLineRanges, claudeReviewNeeded, sameFilePath } from '../../core/claude-edits.js';
+import { applyClaudeHunk, changedLineRanges, claudeEditHunks, claudeReviewNeeded, claudeReviewZones, claudeScrollLineAfterHunk, sameFilePath, type ClaudeEditHunk } from '../../core/claude-edits.js';
 import {
   getMonacoMappedShortcuts, computeEffectiveAccelerator, acceleratorToMonacoKeybinding,
   mergeKeyboardShortcutsSettings,
@@ -29,6 +29,17 @@ export function claudeReviewBar(onKeep: () => void, onDiscard: () => void): HTML
   const dom = document.createElement('div');
   dom.className = 'claude-edit-actions';
   dom.dataset.claudeReview = '1';
+  dom.style.position = 'relative';
+  dom.style.zIndex = '30';
+  dom.style.pointerEvents = 'auto';
+  dom.style.cursor = 'pointer';
+  dom.style.display = 'flex';
+  dom.style.flexDirection = 'row';
+  dom.style.flexWrap = 'nowrap';
+  dom.style.width = 'max-content';
+  dom.style.whiteSpace = 'nowrap';
+  dom.style.height = '24px';
+  dom.style.boxSizing = 'border-box';
   const keep = document.createElement('button');
   keep.type = 'button';
   keep.textContent = 'Keep';
@@ -37,13 +48,81 @@ export function claudeReviewBar(onKeep: () => void, onDiscard: () => void): HTML
   discard.type = 'button';
   discard.textContent = 'Discard';
   discard.className = 'claude-edit-dismiss';
-  const stop = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
-  keep.addEventListener('mousedown', stop);
-  discard.addEventListener('mousedown', stop);
-  keep.addEventListener('click', (event) => { stop(event); onKeep(); });
-  discard.addEventListener('click', (event) => { stop(event); onDiscard(); });
+  const arm = (button: HTMLButtonElement, run: () => void) => {
+    button.style.cursor = 'pointer';
+    button.style.pointerEvents = 'auto';
+    let handled = false;
+    const fire = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (handled) return;
+      handled = true;
+      run();
+      setTimeout(() => { handled = false; }, 0);
+    };
+    button.addEventListener('pointerdown', fire);
+    button.addEventListener('mousedown', fire);
+    button.addEventListener('click', fire);
+  };
+  arm(keep, onKeep);
+  arm(discard, onDiscard);
   dom.append(keep, discard);
   return dom;
+}
+
+const CLAUDE_GHOST_LIMIT = 80;
+
+function ghostLines(lines: string[]): string[] {
+  if (lines.length <= CLAUDE_GHOST_LIMIT) return lines;
+  return [...lines.slice(0, CLAUDE_GHOST_LIMIT), `… ${lines.length - CLAUDE_GHOST_LIMIT} more removed lines`];
+}
+
+function editorLineHeight(editor: { getOption?: (id: number) => unknown }): number {
+  const id = monaco.editor?.EditorOption?.lineHeight;
+  const value = id == null ? undefined : editor.getOption?.(id);
+  return typeof value === 'number' && value > 0 ? value : 20;
+}
+
+function editorFont(editor: { getOption?: (id: number) => unknown }): { family: string; size: number } {
+  const id = monaco.editor?.EditorOption?.fontInfo;
+  const info = (id == null ? undefined : editor.getOption?.(id)) as { fontFamily?: string; fontSize?: number } | undefined;
+  return {
+    family: info?.fontFamily || 'Consolas, monospace',
+    size: info?.fontSize && info.fontSize > 0 ? info.fontSize : 13,
+  };
+}
+
+interface EditorPlace {
+  left: number;
+  top: number;
+  line: number;
+  offset: number;
+  cursorLine: number;
+  cursorColumn: number;
+}
+
+interface ScrollEditor {
+  getScrollTop?: () => number;
+  getScrollLeft?: () => number;
+  setScrollTop?: (top: number) => void;
+  setScrollLeft?: (left: number) => void;
+  getVisibleRanges?: () => { startLineNumber: number }[];
+  getTopForLineNumber?: (line: number) => number;
+  getPosition?: () => { lineNumber: number; column: number } | null;
+  setPosition?: (position: { lineNumber: number; column: number }) => void;
+  revealLineInCenter?: (line: number) => void;
+  getModel?: () => { getLineCount?: () => number; getLineMaxColumn?: (line: number) => number } | null;
+}
+
+function removedLine(text: string, lineHeight: number, font: { family: string; size: number }): HTMLDivElement {
+  const row = document.createElement('div');
+  row.className = 'claude-removed-line';
+  row.textContent = text.length > 0 ? text : ' ';
+  row.style.height = `${lineHeight}px`;
+  row.style.lineHeight = `${lineHeight}px`;
+  row.style.fontFamily = font.family;
+  row.style.fontSize = `${font.size}px`;
+  return row;
 }
 
 /** Minimal shapes of window.__tabBarAPI / window.__monacoEditorAPI that the
@@ -146,8 +225,11 @@ export class MonacoEditor extends Component {
     after: string;
     onKeep: () => void;
     onDiscard: () => void;
+    onChange?: (next: { before: string; after: string; done: boolean; action: 'keep' | 'discard' }) => void;
   }[] = [];
-  private claudeReviewPaint: { zoneId: string; decorationIds: string[] } | null = null;
+  private claudeReviewPaint: { zoneIds: string[]; decorationIds: string[]; widgets: { getId(): string }[] } | null = null;
+  private heldScroll: { path: string; place: EditorPlace } | null = null;
+  private scrollHoldTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(config: MonacoEditorConfig = {}) {
     super('div');
@@ -725,9 +807,92 @@ export class MonacoEditor extends Component {
     after: string;
     onKeep: () => void;
     onDiscard: () => void;
+    onChange?: (next: { before: string; after: string; done: boolean; action: 'keep' | 'discard' }) => void;
   } | null {
     if (!this.currentFilePath) return null;
     return this.claudeReviews.find((review) => sameFilePath(review.path, this.currentFilePath as string, this.ignorePathCase())) ?? null;
+  }
+
+  private scrollEditor(): ScrollEditor | null {
+    return (this.editor as ScrollEditor | null) ?? null;
+  }
+
+  /** The viewport and cursor, so a Keep or Discard can put them back. */
+  private captureEditorPlace(): EditorPlace | null {
+    const editor = this.scrollEditor();
+    if (!editor?.getScrollTop) return null;
+    const top = editor.getScrollTop();
+    const left = editor.getScrollLeft?.() ?? 0;
+    const line = editor.getVisibleRanges?.()?.[0]?.startLineNumber ?? 1;
+    const lineTop = line > 0 ? editor.getTopForLineNumber?.(line) : undefined;
+    const cursor = editor.getPosition?.();
+    return {
+      left,
+      top,
+      line: line > 0 ? line : 1,
+      offset: lineTop == null ? 0 : top - lineTop,
+      cursorLine: cursor?.lineNumber ?? (line > 0 ? line : 1),
+      cursorColumn: cursor?.column ?? 1,
+    };
+  }
+
+  private placeAfterHunk(place: EditorPlace | null, hunk: ClaudeEditHunk | undefined, action: 'keep' | 'discard'): EditorPlace | null {
+    if (!place || !hunk) return place;
+    return {
+      ...place,
+      line: claudeScrollLineAfterHunk(place.line, hunk, action),
+      cursorLine: claudeScrollLineAfterHunk(place.cursorLine, hunk, action),
+    };
+  }
+
+  private restoreEditorPlace(place: EditorPlace | null): void {
+    const editor = this.scrollEditor();
+    if (!place || !editor?.setScrollTop) return;
+    const lineCount = Math.max(1, editor.getModel?.()?.getLineCount?.() ?? place.line);
+    const line = Math.min(Math.max(1, place.line), lineCount);
+    const cursorLine = Math.min(Math.max(1, place.cursorLine), lineCount);
+    const maxColumn = editor.getModel?.()?.getLineMaxColumn?.(cursorLine) ?? place.cursorColumn;
+    editor.setPosition?.({
+      lineNumber: cursorLine,
+      column: Math.min(Math.max(1, place.cursorColumn), Math.max(1, maxColumn)),
+    });
+    const lineTop = editor.getTopForLineNumber?.(line);
+    editor.setScrollLeft?.(place.left);
+    editor.setScrollTop(Math.max(0, lineTop == null ? place.top : lineTop + place.offset));
+  }
+
+  /** Keep the place across the file reload that follows a finished Discard. */
+  private rememberEditorPlace(place: EditorPlace | null): void {
+    if (this.scrollHoldTimer != null) clearTimeout(this.scrollHoldTimer);
+    this.scrollHoldTimer = null;
+    if (!place || !this.currentFilePath) {
+      this.heldScroll = null;
+      return;
+    }
+    const path = this.currentFilePath;
+    this.heldScroll = { path, place };
+    this.scrollHoldTimer = setTimeout(() => {
+      if (this.heldScroll?.place === place) this.heldScroll = null;
+      this.scrollHoldTimer = null;
+    }, 1000);
+  }
+
+  private takeHeldScroll(filePath: string): EditorPlace | null {
+    const held = this.heldScroll;
+    if (!held || !sameFilePath(held.path, filePath, this.ignorePathCase())) return null;
+    if (this.scrollHoldTimer != null) clearTimeout(this.scrollHoldTimer);
+    this.scrollHoldTimer = null;
+    this.heldScroll = null;
+    return held.place;
+  }
+
+  private settleEditorPlace(place: EditorPlace | null): void {
+    this.restoreEditorPlace(place);
+    if (!place) return;
+    requestAnimationFrame(() => {
+      this.restoreEditorPlace(place);
+      requestAnimationFrame(() => this.restoreEditorPlace(place));
+    });
   }
 
   private clearClaudeReviewPaint(): void {
@@ -736,18 +901,25 @@ export class MonacoEditor extends Component {
     this.claudeReviewPaint = null;
     if (!editor || !paint) return;
     editor.deltaDecorations?.(paint.decorationIds, []);
+    for (const widget of paint.widgets) editor.removeContentWidget?.(widget);
     editor.changeViewZones?.((accessor: { removeZone: (id: string) => void }) => {
-      accessor.removeZone(paint.zoneId);
+      for (const zoneId of paint.zoneIds) accessor.removeZone(zoneId);
     });
   }
 
-  private paintClaudeReview(): void {
+  private paintClaudeReview(place: EditorPlace | null = null): void {
     this.clearClaudeReviewPaint();
     const editor = this.editor;
     const review = this.currentClaudeReview();
-    if (!editor || !review || !claudeReviewNeeded(review.before, review.after)) return;
+    if (!editor || !review || !claudeReviewNeeded(review.before, review.after)) {
+      this.restoreEditorPlace(place);
+      return;
+    }
     const model = editor.getModel?.();
-    if (!model) return;
+    if (!model) {
+      this.restoreEditorPlace(place);
+      return;
+    }
     this.savedContent = review.after;
     if (this.currentFilePath) this.savedContentMap.set(this.currentFilePath, review.after);
     if (editor.getValue() !== review.after) editor.setValue(review.after);
@@ -766,34 +938,127 @@ export class MonacoEditor extends Component {
         options: { isWholeLine: true, className: 'claude-added-line', marginClassName: 'claude-added-line' },
       }));
     const decorationIds = decorations.length ? editor.deltaDecorations([], decorations) : [];
-    const buttonLine = Math.max(0, Math.min(lineCount, spans.buttonAfterLine));
-    const dom = claudeReviewBar(() => this.acceptClaudeReview(), () => this.rejectClaudeReview());
-    let zoneId = '';
+    const zones = claudeReviewZones(spans, lineCount);
+    const hunks = claudeEditHunks(review.before, review.after);
+    const perHunk = hunks.length === zones.length && hunks.length > 0;
+    if (zones.length === 0) {
+      this.claudeReviewPaint = { zoneIds: [], decorationIds, widgets: [] };
+      this.restoreEditorPlace(place);
+      return;
+    }
+    const lineHeight = editorLineHeight(editor);
+    const font = editorFont(editor);
+    const zoneIds: string[] = [];
     editor.changeViewZones((accessor: { addZone: (zone: unknown) => string }) => {
-      zoneId = accessor.addZone({ afterLineNumber: buttonLine, heightInPx: 28, domNode: dom });
+      for (const zone of zones) {
+        const shown = ghostLines(zone.lines);
+        const buttonsAtTop = zone.buttons && zone.afterLine >= lineCount && zone.afterLine > 0;
+        const domNode = document.createElement('div');
+        domNode.className = 'claude-removed-block';
+        const spacer = () => {
+          const gap = document.createElement('div');
+          gap.className = 'claude-edit-spacer';
+          gap.style.height = '28px';
+          return gap;
+        };
+        if (buttonsAtTop) domNode.append(spacer());
+        for (const line of shown) domNode.append(removedLine(line, lineHeight, font));
+        if (zone.buttons && !buttonsAtTop) domNode.append(spacer());
+        const height = shown.length * lineHeight + (zone.buttons ? 28 : 0);
+        zoneIds.push(accessor.addZone({
+          afterLineNumber: zone.afterLine,
+          heightInPx: Math.max(height, zone.buttons ? 28 : lineHeight),
+          domNode,
+          suppressMouseDown: !zone.buttons,
+        }));
+      }
     });
-    this.claudeReviewPaint = { zoneId, decorationIds };
-    const reveal = spans.ranges[0]?.start ?? (buttonLine || 1);
+    const below = monaco.editor.ContentWidgetPositionPreference.BELOW;
+    const above = monaco.editor.ContentWidgetPositionPreference.ABOVE;
+    const exact = monaco.editor.ContentWidgetPositionPreference.EXACT;
+    const widgets: { getId(): string }[] = [];
+    zones.forEach((zone, index) => {
+      if (!zone.buttons) return;
+      const dom = claudeReviewBar(
+        () => (perHunk ? this.resolveClaudeHunk(index, 'keep') : this.acceptClaudeReview()),
+        () => (perHunk ? this.resolveClaudeHunk(index, 'discard') : this.rejectClaudeReview()),
+      );
+      const aboveNext = zone.afterLine < lineCount;
+      const anchor = aboveNext ? zone.afterLine + 1 : Math.max(1, zone.afterLine);
+      const widget = {
+        allowEditorOverflow: true,
+        getId: () => `novi.claudeReview.${index}`,
+        getDomNode: () => dom,
+        getPosition: () => ({
+          position: { lineNumber: anchor, column: 1 },
+          preference: aboveNext ? [above, exact] : [below, exact],
+        }),
+      };
+      editor.addContentWidget?.(widget);
+      editor.layoutContentWidget?.(widget);
+      widgets.push(widget);
+    });
+    this.claudeReviewPaint = { zoneIds, decorationIds, widgets };
+    if (place) {
+      this.restoreEditorPlace(place);
+      return;
+    }
+    const reveal = spans.removed[0] ? Math.max(1, spans.removed[0].afterLine) : (spans.ranges[0]?.start ?? 1);
     editor.revealLineInCenter?.(reveal);
   }
 
+  /** Keep or discard one row. The rest of the file's edits stay up for review. */
+  private resolveClaudeHunk(index: number, action: 'keep' | 'discard'): void {
+    const review = this.currentClaudeReview();
+    const editor = this.editor;
+    if (!review || !editor) return;
+    const hunk = claudeEditHunks(review.before, review.after)[index];
+    const place = this.placeAfterHunk(this.captureEditorPlace(), hunk, action);
+    this.rememberEditorPlace(place);
+    const next = applyClaudeHunk(review.before, review.after, index, action);
+    const done = !claudeReviewNeeded(next.before, next.after);
+    if (done) {
+      if (action === 'discard' && editor.getValue() !== next.after) editor.setValue(next.after);
+      this.clearClaudeReviewPaint();
+      this.claudeReviews = this.claudeReviews.filter((item) => item !== review);
+      this.markAsSaved();
+      this.settleEditorPlace(place);
+      if (review.onChange) review.onChange({ before: next.before, after: next.after, done: true, action });
+      else if (action === 'keep') review.onKeep();
+      else review.onDiscard();
+      return;
+    }
+    review.before = next.before;
+    review.after = next.after;
+    this.paintClaudeReview(place);
+    this.settleEditorPlace(place);
+    review.onChange?.({ before: next.before, after: next.after, done: false, action });
+  }
+
   private acceptClaudeReview(): void {
+    const place = this.captureEditorPlace();
+    this.rememberEditorPlace(place);
     const review = this.currentClaudeReview();
     this.clearClaudeReviewPaint();
     if (review) this.claudeReviews = this.claudeReviews.filter((item) => item !== review);
     this.markAsSaved();
+    this.settleEditorPlace(place);
     review?.onKeep();
   }
 
   private rejectClaudeReview(): void {
+    const place = this.captureEditorPlace();
+    this.rememberEditorPlace(place);
     const review = this.currentClaudeReview();
     this.clearClaudeReviewPaint();
     if (review) this.claudeReviews = this.claudeReviews.filter((item) => item !== review);
+    this.settleEditorPlace(place);
     review?.onDiscard();
   }
 
   loadFile(filePath: string, content: string): void {
     if (!this.editorService) return;
+    const place = this.takeHeldScroll(filePath);
     this.clearClaudeReviewPaint();
     const language = detectLanguage(filePath);
     this.currentFilePath = filePath;
@@ -803,7 +1068,8 @@ export class MonacoEditor extends Component {
     this.isDirtyFlag = false;
     this.onDirtyChange?.(false);
     this.editorService.loadFile(filePath, content, language);
-    this.paintClaudeReview();
+    this.paintClaudeReview(place);
+    this.settleEditorPlace(place);
   }
 
   /**
@@ -846,10 +1112,21 @@ export class MonacoEditor extends Component {
     filePath: string,
     before: string,
     after: string,
-    hooks: { onKeep: () => void; onDiscard: () => void },
+    hooks: {
+      onKeep: () => void;
+      onDiscard: () => void;
+      onChange?: (next: { before: string; after: string; done: boolean; action: 'keep' | 'discard' }) => void;
+    },
   ): void {
     this.claudeReviews = this.claudeReviews.filter((review) => !sameFilePath(review.path, filePath, this.ignorePathCase()));
-    this.claudeReviews.push({ path: filePath, before, after, onKeep: hooks.onKeep, onDiscard: hooks.onDiscard });
+    this.claudeReviews.push({
+      path: filePath,
+      before,
+      after,
+      onKeep: hooks.onKeep,
+      onDiscard: hooks.onDiscard,
+      onChange: hooks.onChange,
+    });
     if (this.currentFilePath && sameFilePath(this.currentFilePath, filePath, this.ignorePathCase())) {
       this.paintClaudeReview();
     }

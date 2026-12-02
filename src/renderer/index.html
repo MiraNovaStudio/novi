@@ -108,21 +108,57 @@
         background-color: rgba(35, 122, 70, 0.35);
       }
 
+      .claude-removed-block {
+        pointer-events: none;
+      }
+
+      .claude-removed-line {
+        background-color: rgba(160, 48, 48, 0.45);
+        color: #ffb4b4;
+        white-space: pre;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-sizing: border-box;
+        padding-left: 4px;
+        pointer-events: none;
+      }
+
       .claude-edit-actions {
-        display: flex;
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
         gap: 6px;
         align-items: center;
-        padding: 2px 8px 4px;
+        width: max-content;
+        height: 24px;
+        box-sizing: border-box;
+        padding: 0 8px;
+        white-space: nowrap;
+        position: relative;
+        z-index: 30;
+        pointer-events: auto;
+        cursor: pointer;
       }
 
       .claude-edit-keep,
       .claude-edit-dismiss {
+        display: inline-flex !important;
+        flex: 0 0 auto;
         border: none;
         border-radius: 8px;
         padding: 2px 10px;
         font-size: 11px;
-        cursor: pointer;
+        cursor: pointer !important;
+        pointer-events: auto;
         font-family: 'Segoe UI', sans-serif;
+      }
+
+      .claude-edit-keep:hover {
+        background: #2d9a58;
+      }
+
+      .claude-edit-dismiss:hover {
+        background: #505050;
       }
 
       .claude-edit-keep {

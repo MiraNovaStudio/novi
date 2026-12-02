@@ -28,3 +28,8 @@ export function shouldShowHomeOnRestore(workspace: RestoredWorkspaceTabs | null)
     && !(workspace.openFiles?.length)
     && !(workspace.openImages?.length);
 }
+
+/** The AI panel comes back only when it was open and Claude is still enabled. */
+export function shouldRestoreAiPanel(showAiPanel: boolean | undefined, claudeEnabled: boolean): boolean {
+  return showAiPanel === true && claudeEnabled;
+}

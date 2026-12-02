@@ -31,16 +31,19 @@ export interface WorkspaceState {
     filePath: string;
     content?: string;
     isDirty?: boolean;
+    treeRoot?: string;
   }>;
   openTerminals: Array<{
     id: string;
     name: string;
+    cwd?: string;
   }>;
   activeTabId: string | null;
   activeTabType: 'file' | 'terminal' | null;
   layout: {
     showGitPanel: boolean;
     gitPanelCollapsed?: boolean;
+    showAiPanel?: boolean;
   };
   gitBranch?: string;
   lastSaved: string;
@@ -204,6 +207,10 @@ declare global {
         files?: string[];
         reviews?: { path: string; before: string; after: string; existed: boolean }[];
       }>;
+      claudeListSessions: (cwd: string) => Promise<{ id: string; summary: string; lastModified: number }[]>;
+      claudeUseSession: (cwd: string, sessionId: string) => Promise<{ ok: boolean }>;
+      claudePendingLoad: () => Promise<{ path: string; before: string; after: string; existed: boolean }[]>;
+      claudePendingSave: (reviews: { path: string; before: string; after: string; existed: boolean }[]) => Promise<{ ok: boolean }>;
       onClaudeLoginOutput: (callback: (text: string) => void) => void;
       removeClaudeLoginOutputListener: () => void;
       terminalOnData: (callback: (terminalId: string, data: string) => void) => void;

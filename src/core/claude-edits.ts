@@ -39,10 +39,24 @@ export interface ClaudeFileReview {
   existed: boolean;
 }
 
+/** Lines Claude removed, shown after this 0-based line of the edited file (0 = before the first line). */
+export interface ClaudeRemovedBlock {
+  afterLine: number;
+  lines: string[];
+}
+
 /** Line spans in the edited file that Keep / Discard should mark. Lines are 1-based. */
 export interface ClaudeLineReview {
   ranges: { start: number; end: number }[];
+  removed: ClaudeRemovedBlock[];
   buttonAfterLine: number;
+}
+
+/** One gap in the editor: red lines Claude removed, and at most one Keep / Discard row. */
+export interface ClaudeReviewZone {
+  afterLine: number;
+  lines: string[];
+  buttons: boolean;
 }
 
 export const CLAUDE_REVIEW_MAX_CHARS = 2_000_000;
@@ -92,6 +106,35 @@ export function parseClaudeStream(stdout: string): ClaudeStreamReply {
   }
   const text = result || assistant.join('') || stdout.trim();
   return { text, files };
+}
+
+/** Headless Claude Code prompt. A session id resumes the same conversation. */
+export function claudePromptArgs(prompt: string, sessionId: string | null): string[] {
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits'];
+  if (sessionId) args.push('--resume', sessionId);
+  return args;
+}
+
+/** Session id Claude Code prints on its stream-json lines, if any. */
+export function sessionIdFromStream(stdout: string): string | null {
+  let found: string | null = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const message = JSON.parse(trimmed) as { session_id?: unknown; sessionId?: unknown };
+      const id = message.session_id ?? message.sessionId;
+      if (typeof id === 'string' && id.trim()) found = id.trim();
+    } catch {
+      continue;
+    }
+  }
+  return found;
+}
+
+/** True when --resume was rejected, so the prompt can be tried as a new session. */
+export function claudeResumeFailed(output: string): boolean {
+  return /no conversation found|session.*(not found|invalid|expired|unknown)|could not resume|no such session|resume failed/i.test(output);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -241,8 +284,8 @@ function splitLines(text: string): string[] {
   return body.split('\n');
 }
 
-/** Lines in `after` that are not part of the longest common subsequence with `before`. */
-function changedIndexes(before: string[], after: string[]): number[] {
+/** Added indexes in `after`, and removed lines keyed by how many `after` lines come before them. */
+function lineDiff(before: string[], after: string[]): { added: number[]; removed: ClaudeRemovedBlock[] } {
   const rows = before.length;
   const cols = after.length;
   const dp: Uint32Array[] = Array.from({ length: rows + 1 }, () => new Uint32Array(cols + 1));
@@ -254,7 +297,13 @@ function changedIndexes(before: string[], after: string[]): number[] {
       row[j] = line === after[j] ? next[j + 1] + 1 : Math.max(next[j], row[j + 1]);
     }
   }
-  const changed: number[] = [];
+  const added: number[] = [];
+  const removed: ClaudeRemovedBlock[] = [];
+  const pushRemoved = (line: string, afterIndex: number) => {
+    const last = removed[removed.length - 1];
+    if (last && last.afterLine === afterIndex) last.lines.push(line);
+    else removed.push({ afterLine: afterIndex, lines: [line] });
+  };
   let i = 0;
   let j = 0;
   while (i < rows && j < cols) {
@@ -262,17 +311,22 @@ function changedIndexes(before: string[], after: string[]): number[] {
       i++;
       j++;
     } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      pushRemoved(before[i], j);
       i++;
     } else {
-      changed.push(j);
+      added.push(j);
       j++;
     }
   }
+  while (i < rows) {
+    pushRemoved(before[i], j);
+    i++;
+  }
   while (j < cols) {
-    changed.push(j);
+    added.push(j);
     j++;
   }
-  return changed;
+  return { added, removed };
 }
 
 function collapseLines(lines: number[]): { start: number; end: number }[] {
@@ -294,13 +348,13 @@ export function claudeReviewNeeded(before: string, after: string): boolean {
 }
 
 /**
- * Changed and added lines in the file after Claude's edit.
- * A pure deletion has no green lines; the buttons sit on the line above the gap.
+ * Changed and added lines in the file after Claude's edit, plus the lines she removed.
+ * A pure deletion has no green lines. Its buttons sit with the red lines, on one row.
  */
 export function changedLineRanges(before: string, after: string): ClaudeLineReview {
   const oldLines = splitLines(before);
   const newLines = splitLines(after);
-  if (!claudeReviewNeeded(before, after)) return { ranges: [], buttonAfterLine: 0 };
+  if (!claudeReviewNeeded(before, after)) return { ranges: [], removed: [], buttonAfterLine: 0 };
   let prefix = 0;
   while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
   let suffix = 0;
@@ -311,24 +365,298 @@ export function changedLineRanges(before: string, after: string): ClaudeLineRevi
   ) suffix++;
   const oldMid = oldLines.slice(prefix, oldLines.length - suffix);
   const newMid = newLines.slice(prefix, newLines.length - suffix);
-  if (newMid.length === 0) return { ranges: [], buttonAfterLine: prefix };
   const tooWide = oldMid.length * newMid.length > 400_000;
-  const indexes = tooWide
-    ? newMid.map((_, index) => index)
-    : changedIndexes(oldMid, newMid);
-  const ranges = collapseLines(indexes.map((index) => prefix + index + 1));
-  return { ranges, buttonAfterLine: ranges.length ? ranges[0].start : prefix };
+  const diff = newMid.length === 0
+    ? { added: [] as number[], removed: oldMid.length ? [{ afterLine: 0, lines: oldMid }] : [] }
+    : tooWide
+      ? {
+        added: newMid.map((_, index) => index),
+        removed: oldMid.length ? [{ afterLine: 0, lines: oldMid }] : [],
+      }
+      : lineDiff(oldMid, newMid);
+  const ranges = collapseLines(diff.added.map((index) => prefix + index + 1));
+  const removed = diff.removed.map((block) => ({ afterLine: prefix + block.afterLine, lines: block.lines }));
+  return { ranges, removed, buttonAfterLine: ranges.length ? ranges[0].start : prefix };
 }
 
-/** A file-tree row shows Claude's mark only when git is not already coloring it. */
+/**
+ * One button row for every edit. A deleted line and the green lines that
+ * replace it share a single row, under the red text. Separate additions
+ * and deletions each get their own row.
+ */
+export function claudeReviewZones(review: ClaudeLineReview, lineCount: number): ClaudeReviewZone[] {
+  const clamp = (line: number) => Math.max(0, Math.min(lineCount, line));
+  const byLine = new Map<number, ClaudeReviewZone>();
+  const place = (zone: ClaudeReviewZone) => {
+    const existing = byLine.get(zone.afterLine);
+    if (!existing) {
+      byLine.set(zone.afterLine, { ...zone, lines: [...zone.lines] });
+      return;
+    }
+    existing.lines.push(...zone.lines);
+    existing.buttons = existing.buttons || zone.buttons;
+  };
+  for (const block of review.removed) {
+    if (block.lines.length === 0) continue;
+    place({ afterLine: clamp(block.afterLine), lines: block.lines, buttons: true });
+  }
+  const replaced = new Set([...byLine.keys()].map((afterLine) => afterLine + 1));
+  for (const range of review.ranges) {
+    if (range.end < range.start || replaced.has(range.start)) continue;
+    place({ afterLine: clamp(range.end), lines: [], buttons: true });
+  }
+  const zones = [...byLine.values()].sort((a, b) => a.afterLine - b.afterLine);
+  if (zones.length > 0) return zones;
+  return [{ afterLine: clamp(review.buttonAfterLine), lines: [], buttons: true }];
+}
+
+/** One Keep / Discard row: the lines it removes from the old file and the lines it adds to the new one. */
+export interface ClaudeEditHunk {
+  beforeIndex: number;
+  afterIndex: number;
+  removed: string[];
+  added: string[];
+}
+
+/**
+ * The edits behind the Keep / Discard rows, in the same order as those rows.
+ * A deleted line and the green lines that replace it are one edit.
+ */
+export function claudeEditHunks(before: string, after: string): ClaudeEditHunk[] {
+  const oldLines = splitLines(before);
+  const newLines = splitLines(after);
+  if (!claudeReviewNeeded(before, after)) return [];
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix
+    && suffix < newLines.length - prefix
+    && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) suffix++;
+  const oldMid = oldLines.slice(prefix, oldLines.length - suffix);
+  const newMid = newLines.slice(prefix, newLines.length - suffix);
+  if (newMid.length === 0) {
+    return oldMid.length ? [{ beforeIndex: prefix, afterIndex: prefix, removed: oldMid, added: [] }] : [];
+  }
+  if (oldMid.length * newMid.length > 400_000) {
+    return [{ beforeIndex: prefix, afterIndex: prefix, removed: oldMid, added: newMid }];
+  }
+  return groupEditHunks(oldMid, newMid, prefix);
+}
+
+function groupEditHunks(before: string[], after: string[], offset: number): ClaudeEditHunk[] {
+  const rows = before.length;
+  const cols = after.length;
+  const dp: Uint32Array[] = Array.from({ length: rows + 1 }, () => new Uint32Array(cols + 1));
+  for (let i = rows - 1; i >= 0; i--) {
+    const row = dp[i];
+    const next = dp[i + 1];
+    const line = before[i];
+    for (let j = cols - 1; j >= 0; j--) {
+      row[j] = line === after[j] ? next[j + 1] + 1 : Math.max(next[j], row[j + 1]);
+    }
+  }
+  const hunks: ClaudeEditHunk[] = [];
+  let current: ClaudeEditHunk | null = null;
+  const close = () => {
+    if (current && (current.removed.length > 0 || current.added.length > 0)) hunks.push(current);
+    current = null;
+  };
+  let i = 0;
+  let j = 0;
+  while (i < rows && j < cols) {
+    if (before[i] === after[j]) {
+      close();
+      i++;
+      j++;
+      continue;
+    }
+    if (!current) current = { beforeIndex: offset + i, afterIndex: offset + j, removed: [], added: [] };
+    if (dp[i + 1][j] >= dp[i][j + 1]) {
+      current.removed.push(before[i]);
+      i++;
+    } else {
+      current.added.push(after[j]);
+      j++;
+    }
+  }
+  while (i < rows) {
+    if (!current) current = { beforeIndex: offset + i, afterIndex: offset + j, removed: [], added: [] };
+    current.removed.push(before[i]);
+    i++;
+  }
+  while (j < cols) {
+    if (!current) current = { beforeIndex: offset + i, afterIndex: offset + j, removed: [], added: [] };
+    current.added.push(after[j]);
+    j++;
+  }
+  close();
+  return hunks;
+}
+
+function joinReviewLines(lines: string[], original: string): string {
+  if (lines.length === 0) return '';
+  const newline = original.includes('\r\n') ? '\r\n' : '\n';
+  const body = lines.join(newline);
+  return original.endsWith('\n') ? `${body}${newline}` : body;
+}
+
+/** Keep or discard a single edit. The other edits stay pending. */
+export function applyClaudeHunk(
+  before: string,
+  after: string,
+  hunkIndex: number,
+  action: 'keep' | 'discard',
+): { before: string; after: string } {
+  const hunk = claudeEditHunks(before, after)[hunkIndex];
+  if (!hunk) return { before, after };
+  if (action === 'keep') {
+    const lines = splitLines(before);
+    const next = [
+      ...lines.slice(0, hunk.beforeIndex),
+      ...hunk.added,
+      ...lines.slice(hunk.beforeIndex + hunk.removed.length),
+    ];
+    return { before: joinReviewLines(next, before), after };
+  }
+  const lines = splitLines(after);
+  const next = [
+    ...lines.slice(0, hunk.afterIndex),
+    ...hunk.removed,
+    ...lines.slice(hunk.afterIndex + hunk.added.length),
+  ];
+  return { before, after: joinReviewLines(next, after) };
+}
+
+/**
+ * Where a 1-based editor line sits after one Keep or Discard.
+ * Keep leaves the file text in place. Discard puts the old lines back, so a
+ * line below that edit moves by the difference in length.
+ */
+export function claudeScrollLineAfterHunk(
+  line: number,
+  hunk: ClaudeEditHunk,
+  action: 'keep' | 'discard',
+): number {
+  const current = Math.max(1, line);
+  if (action === 'keep') return current;
+  const start = hunk.afterIndex + 1;
+  const addedEnd = start + hunk.added.length;
+  if (current < start) return current;
+  if (current >= addedEnd) return current + hunk.removed.length - hunk.added.length;
+  return start;
+}
+
+/** Claude Code's project folder is the working directory with every other character turned into a dash. */
+export function claudeProjectSlug(cwd: string): string {
+  return cwd.replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+/** True when a `~/.claude/projects` folder belongs to this working directory. */
+export function claudeProjectDirMatches(dirName: string, slug: string, ignoreCase: boolean): boolean {
+  const left = ignoreCase ? dirName.toLowerCase() : dirName;
+  const right = ignoreCase ? slug.toLowerCase() : slug;
+  if (right.length <= 200) return left === right;
+  return left.startsWith(right.slice(0, 200));
+}
+
+const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function claudeSessionId(value: string): string | null {
+  return CLAUDE_SESSION_ID.test(value) ? value : null;
+}
+
+export interface ClaudeSessionInfo {
+  id: string;
+  summary: string;
+  lastModified: number;
+}
+
+/** First real user prompt in a session transcript. Command wrappers and meta lines are skipped. */
+export function claudeSessionSummary(jsonl: string): string {
+  for (const line of jsonl.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let record: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== 'object') continue;
+      record = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (record.type !== 'user' || record.isMeta === true || record.isSidechain === true) continue;
+    const message = record.message;
+    const content = message && typeof message === 'object' ? (message as { content?: unknown }).content : null;
+    let text = '';
+    if (typeof content === 'string') text = content;
+    else if (Array.isArray(content)) {
+      const parts = content.filter((item) => item && typeof item === 'object' && (item as { type?: unknown }).type === 'text');
+      const last = parts[parts.length - 1] as { text?: unknown } | undefined;
+      text = typeof last?.text === 'string' ? last.text : '';
+    }
+    const flat = text.replace(/\s+/g, ' ').trim();
+    if (!flat || flat.startsWith('<')) continue;
+    return flat.length > 72 ? `${flat.slice(0, 72)}…` : flat;
+  }
+  return 'Claude session';
+}
+
+/** Newest sessions first. Names that are not a session id are ignored. */
+export function collectClaudeSessions(files: { name: string; mtimeMs: number; jsonl: string }[]): ClaudeSessionInfo[] {
+  const sessions: ClaudeSessionInfo[] = [];
+  for (const file of files) {
+    if (!file.name.toLowerCase().endsWith('.jsonl')) continue;
+    const id = claudeSessionId(file.name.slice(0, -'.jsonl'.length));
+    if (!id) continue;
+    sessions.push({ id, summary: claudeSessionSummary(file.jsonl), lastModified: file.mtimeMs });
+  }
+  sessions.sort((a, b) => b.lastModified - a.lastModified);
+  const seen = new Set<string>();
+  const unique: ClaudeSessionInfo[] = [];
+  for (const session of sessions) {
+    const key = session.id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(session);
+  }
+  return unique.slice(0, 12);
+}
+
+/** Drop saved reviews that are not a real before/after pair. */
+export function validPendingReviews(value: unknown): ClaudeFileReview[] {
+  if (!Array.isArray(value)) return [];
+  const reviews: ClaudeFileReview[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.path !== 'string' || !record.path.trim()) continue;
+    if (typeof record.before !== 'string' || typeof record.after !== 'string') continue;
+    if (record.before.length > CLAUDE_REVIEW_MAX_CHARS || record.after.length > CLAUDE_REVIEW_MAX_CHARS) continue;
+    if (!claudeReviewNeeded(record.before, record.after)) continue;
+    reviews.push({
+      path: record.path,
+      before: record.before,
+      after: record.after,
+      existed: record.existed !== false,
+    });
+  }
+  return reviews;
+}
+
+/** A saved review still applies only while the file on disk is Claude's edited copy. */
+export function pendingReviewMatchesDisk(after: string, disk: string | null): boolean {
+  return disk !== null && disk === after;
+}
+
+/** A file-tree row shows Claude's mark beside any git coloring until the edit is accepted. */
 export function claudeTreeMark(
   nodePath: string,
   isDirectory: boolean,
   changed: string[],
-  gitColored: boolean,
   ignoreCase: boolean,
 ): boolean {
-  if (gitColored) return false;
   const key = (value: string) => {
     const normalized = value.replace(/\\/g, '/').replace(/\/+$/, '');
     return ignoreCase ? normalized.toLowerCase() : normalized;

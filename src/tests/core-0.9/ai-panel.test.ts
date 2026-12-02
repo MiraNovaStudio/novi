@@ -82,4 +82,29 @@ describe('AiPanel', () => {
     panel.destroy();
     expect(document.querySelector('[data-claude-menu]')).toBeNull();
   });
+
+  it('resumes a saved session for this folder', async () => {
+    const useSession = jest.fn(async () => ({ ok: true }));
+    const sessionId = '22222222-2222-4222-8222-222222222222';
+    (window as unknown as { api: { claudeListSessions: jest.Mock; claudeUseSession: jest.Mock } }).api = {
+      claudeListSessions: jest.fn(async () => [{ id: sessionId, summary: 'add a test section', lastModified: 20 }]),
+      claudeUseSession: useSession,
+    };
+    const panel = new AiPanel({ cwd: () => 'C:/Users/Aeonath/work/novi' });
+    panel.setAuth({ installed: true, signedIn: false, detail: 'Not signed in.' });
+    expect((panel.getElement().querySelector('[data-claude-resume]') as HTMLElement).style.display).toBe('none');
+    panel.setAuth({ installed: true, signedIn: true, detail: 'Signed in.' });
+    const resume = panel.getElement().querySelector('[data-claude-resume]') as HTMLButtonElement;
+    expect(resume.style.display).toBe('inline-block');
+    resume.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    const row = panel.getElement().querySelector(`[data-claude-session="${sessionId}"]`) as HTMLButtonElement;
+    expect(row.textContent).toBe('add a test section');
+    row.click();
+    expect(useSession).toHaveBeenCalledWith('C:/Users/Aeonath/work/novi', sessionId);
+    expect(panel.getElement().textContent).toContain('The next message continues that conversation.');
+    expect(panel.getElement().querySelector('[data-claude-sessions]')?.textContent).toBe('');
+    panel.destroy();
+  });
 });

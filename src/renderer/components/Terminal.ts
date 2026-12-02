@@ -10,6 +10,18 @@ import { Component } from '../core/component.js';
 import { el, setStyles } from '../core/dom.js';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+
+/**
+ * A box this small is a layout frame during session restore, not the terminal.
+ * Fitting it locks the shell to a handful of columns and the prompt stays
+ * wrapped that way after the window reaches its real size.
+ */
+export function terminalBoxReady(width: number, height: number, fontSize: number): boolean {
+  if (width <= 0 || height <= 0) return false;
+  const colWidth = Math.max(1, fontSize * 0.6);
+  const rowHeight = Math.max(1, fontSize * 1.2);
+  return width >= colWidth * 20 && height >= rowHeight * 6;
+}
 import { WebglAddon } from '@xterm/addon-webgl';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import {
@@ -262,6 +274,8 @@ export class Terminal extends Component {
       this.pendingFontRefit = true;
       return;
     }
+    const rect = this.container.getBoundingClientRect();
+    if (!terminalBoxReady(rect.width, rect.height, this.fontSize)) return;
     if (!this.terminal || !this.fitAddon) return;
     try {
       this.fitAddon.fit();
@@ -485,58 +499,7 @@ export class Terminal extends Component {
       this.fitAddon = fitAddon;
       this.serializeAddon = serializeAddon;
 
-      requestAnimationFrame(() => {
-        fitAddon.fit();
-        const newCols = terminal.cols;
-        const newRows = terminal.rows;
-        const dimensionsChanged = (newCols !== this.ptyCols || newRows !== this.ptyRows) && newCols > 0 && newRows > 0;
-        if (dimensionsChanged) {
-          // Dimensions differ from what PTY was created with.  Discard the
-          // stale buffered prompt — the resize will SIGWINCH the shell, which
-          // redraws a fresh prompt with the correct column width.
-          (window as any).__appInstance?.clearEarlyTerminalData?.(this.terminalId);
-        }
-
-        // Replay the previous session's scrollback (see serializeHistory())
-        // now that fit() above has resized the terminal to its real
-        // dimensions — NOT right after open(), while it's still at
-        // whatever default size xterm starts with. Writing it before the
-        // resize meant this same fit() call would immediately reflow the
-        // just-written buffer to the new column width, and that reflow was
-        // exactly what corrupted/dropped the most-recently-written rows —
-        // i.e. whatever had been on-screen — while older scrollback further
-        // back survived. Still runs before registerAPI() below (which
-        // flushes the live shell's own early-buffered output, queued in
-        // App.ts until this terminal became ready), so restored history
-        // always appears above the live session, never interleaved with it.
-        if (this.initialHistory) {
-          terminal.write(this.initialHistory);
-          terminal.write('\r\n\x1b[38;5;240m─── restored previous session ───\x1b[0m\r\n\r\n');
-          this.initialHistory = undefined;
-        }
-
-        this.registerAPI();
-        if (dimensionsChanged && this.onResize) {
-          this.onResize(newCols, newRows);
-        }
-        this.ptyCols = newCols;
-        this.ptyRows = newRows;
-        this.container.style.opacity = '1';
-        if (this._isActive) terminal.focus();
-
-        // Attach the persistent ResizeObserver AFTER the initial fit so it
-        // only reacts to genuine future container size changes, not the
-        // initial layout settling (which would cause a duplicate SIGWINCH).
-        this.resizeObserver = new ResizeObserver(() => this.handleContainerResize());
-        this.resizeObserver.observe(this.container);
-
-        // Mark ready AFTER the persistent ResizeObserver is attached, so
-        // the isActive setter's focus/scroll block (gated on isReady)
-        // never fires before this terminal has anything to focus/scroll.
-        this.isReady = true;
-
-        requestAnimationFrame(() => terminal.scrollToBottom());
-      });
+      this.scheduleInitialFit(terminal, fitAddon);
 
       terminal.onData((data) => this.onData?.(data));
 
@@ -554,17 +517,102 @@ export class Terminal extends Component {
   }
 
   /**
+   * Session restore lays the window out over several frames. Fitting on the
+   * first one measures a sliver and the shell prints the prompt at that
+   * width. Wait until the box can hold a real terminal, then fit once.
+   */
+  private scheduleInitialFit(terminal: XTerm, fitAddon: FitAddon): void {
+    let frames = 0;
+    const attempt = () => {
+      if (this.terminal !== terminal) return;
+      const rect = this.container.getBoundingClientRect();
+      frames += 1;
+      if (!terminalBoxReady(rect.width, rect.height, this.fontSize) && frames < 45) {
+        requestAnimationFrame(attempt);
+        return;
+      }
+      this.finishInitialFit(terminal, fitAddon);
+    };
+    requestAnimationFrame(attempt);
+  }
+
+  private finishInitialFit(terminal: XTerm, fitAddon: FitAddon): void {
+    const rect = this.container.getBoundingClientRect();
+    if (terminalBoxReady(rect.width, rect.height, this.fontSize)) {
+      fitAddon.fit();
+      const newCols = terminal.cols;
+      const newRows = terminal.rows;
+      const dimensionsChanged = (newCols !== this.ptyCols || newRows !== this.ptyRows) && newCols > 0 && newRows > 0;
+      if (dimensionsChanged) {
+        // Dimensions differ from what PTY was created with.  Discard the
+        // stale buffered prompt — the resize will SIGWINCH the shell, which
+        // redraws a fresh prompt with the correct column width.
+        (window as any).__appInstance?.clearEarlyTerminalData?.(this.terminalId);
+      }
+
+      // Replay the previous session's scrollback (see serializeHistory())
+      // now that fit() above has resized the terminal to its real
+      // dimensions — NOT right after open(), while it's still at
+      // whatever default size xterm starts with. Writing it before the
+      // resize meant this same fit() call would immediately reflow the
+      // just-written buffer to the new column width, and that reflow was
+      // exactly what corrupted/dropped the most-recently-written rows —
+      // i.e. whatever had been on-screen — while older scrollback further
+      // back survived. Still runs before registerAPI() below (which
+      // flushes the live shell's own early-buffered output, queued in
+      // App.ts until this terminal became ready), so restored history
+      // always appears above the live session, never interleaved with it.
+      if (this.initialHistory) {
+        terminal.write(this.initialHistory);
+        terminal.write('\r\n\x1b[38;5;240m─── restored previous session ───\x1b[0m\r\n\r\n');
+        this.initialHistory = undefined;
+      }
+
+      if (dimensionsChanged && this.onResize) {
+        this.onResize(newCols, newRows);
+      }
+      this.ptyCols = newCols;
+      this.ptyRows = newRows;
+    }
+
+    this.registerAPI();
+    this.container.style.opacity = '1';
+    if (this._isActive) terminal.focus();
+
+    // Attach the persistent ResizeObserver AFTER the initial fit so it
+    // only reacts to genuine future container size changes, not the
+    // initial layout settling (which would cause a duplicate SIGWINCH).
+    this.resizeObserver = new ResizeObserver(() => this.handleContainerResize());
+    this.resizeObserver.observe(this.container);
+
+    // Mark ready AFTER the persistent ResizeObserver is attached, so
+    // the isActive setter's focus/scroll block (gated on isReady)
+    // never fires before this terminal has anything to focus/scroll.
+    this.isReady = true;
+
+    requestAnimationFrame(() => terminal.scrollToBottom());
+  }
+
+  /**
    * Callback for the persistent ResizeObserver attached in initDisplay().
    * Only ever fit()/resize while this terminal is active and visible.
    */
   private handleContainerResize(): void {
+    const rect = this.container.getBoundingClientRect();
+    if (!terminalBoxReady(rect.width, rect.height, this.fontSize)) {
+      // A restore frame can report a sliver before the window settles.
+      // Fitting it chops the prompt, and this is not the activation
+      // event the flag below is meant to swallow.
+      return;
+    }
     // Skip the callback triggered by this tab's own activation (container
     // display:none->flex) — see the isActive setter's comment. Only
     // container size changes that happen while the tab is already visible
-    // should ever fit()/resize.
+    // should ever fit()/resize. A terminal still stuck at a handful of
+    // columns is the chopped prompt from a too-early fit, so correct it.
     if (this.suppressNextResize) {
       this.suppressNextResize = false;
-      return;
+      if (!this.terminal || this.terminal.cols >= 20) return;
     }
     // CRITICAL: never fit() while hidden (inactive). A hidden container's
     // display:flex->none "resize" (e.g. this same tab being deactivated)

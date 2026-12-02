@@ -1292,6 +1292,19 @@ void app.whenReady().then(() => {
     }
     return claudeService.prompt(cwd, prompt);
   });
+  ipcMain.handle('claude-list-sessions', (_e, cwd: unknown) => {
+    if (typeof cwd !== 'string' || !cwd.trim()) return [];
+    return claudeService.listSessions(cwd);
+  });
+  ipcMain.handle('claude-use-session', (_e, cwd: unknown, sessionId: unknown) => {
+    if (typeof cwd !== 'string' || typeof sessionId !== 'string') return { ok: false };
+    return { ok: claudeService.useSession(cwd, sessionId) };
+  });
+  ipcMain.handle('claude-pending-load', () => claudeService.loadPendingReviews());
+  ipcMain.handle('claude-pending-save', (_e, reviews: unknown) => {
+    claudeService.savePendingReviews(reviews);
+    return { ok: true };
+  });
 
   // terminal-restart IPC removed — shell restart now uses terminalKill + terminalCreate
   // from the renderer side, avoiding session map corruption from async onExit handlers.

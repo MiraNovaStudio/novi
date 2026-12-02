@@ -9,7 +9,7 @@
 
 import { Component } from '../core/component.js';
 import { el, clearChildren, setStyles } from '../core/dom.js';
-import type { ClaudeFileReview } from '../../core/claude-edits.js';
+import type { ClaudeFileReview, ClaudeSessionInfo } from '../../core/claude-edits.js';
 
 export interface AiPanelConfig {
   onChanged?: (files: string[], reviews: ClaudeFileReview[]) => void;
@@ -47,6 +47,9 @@ export class AiPanel extends Component {
   private loginOutput = '';
   private contextMenu: HTMLElement | null = null;
   private closeMenu?: (event: MouseEvent) => void;
+  private resumeBtn: HTMLButtonElement;
+  private sessionsEl: HTMLElement;
+  private sessionsOpen = false;
 
   constructor(config: AiPanelConfig) {
     super('div');
@@ -66,9 +69,25 @@ export class AiPanel extends Component {
     });
     const title = el('div', {}, 'Claude');
     setStyles(title, { fontSize: '13px', fontWeight: '600' });
+    this.resumeBtn = el('button', { type: 'button', 'data-claude-resume': '1' }, 'Resume') as HTMLButtonElement;
+    setStyles(this.resumeBtn, {
+      marginLeft: '8px', padding: '2px 8px', border: 'none', borderRadius: '8px',
+      backgroundColor: '#3c3c3c', color: '#cccccc', cursor: 'pointer', fontSize: '11px',
+      display: 'none',
+    });
+    this.resumeBtn.addEventListener('click', () => { void this.toggleSessions(); });
+    const heading = el('div');
+    setStyles(heading, { display: 'flex', alignItems: 'center', minWidth: '0' });
+    heading.append(title, this.resumeBtn);
     this.statusEl = el('div', {}, 'Checking sign-in…');
     setStyles(this.statusEl, { fontSize: '11px', color: '#999999' });
-    header.append(title, this.statusEl);
+    header.append(heading, this.statusEl);
+
+    this.sessionsEl = el('div', { 'data-claude-sessions': '1' });
+    setStyles(this.sessionsEl, {
+      display: 'none', maxHeight: '180px', overflow: 'auto', flexShrink: '0',
+      padding: '0 12px 8px',
+    });
 
     this.loginEl = el('div');
     setStyles(this.loginEl, {
@@ -110,7 +129,7 @@ export class AiPanel extends Component {
     setStyles(composer, { padding: '8px 12px 12px', flexShrink: '0' });
     composer.append(this.promptEl, send);
 
-    this.el.append(header, this.loginEl, this.transcriptEl, composer);
+    this.el.append(header, this.sessionsEl, this.loginEl, this.transcriptEl, composer);
     this.renderLogin();
     this.renderTranscript();
   }
@@ -120,8 +139,72 @@ export class AiPanel extends Component {
     this.signedIn = status.signedIn;
     this.statusLabel = status.signedIn ? 'Subscription' : (status.installed ? 'Not signed in' : 'Not installed');
     this.statusColor = status.signedIn ? '#89d185' : '#999999';
+    this.resumeBtn.style.display = status.signedIn ? 'inline-block' : 'none';
+    if (!status.signedIn) this.closeSessions();
     this.paintStatus();
     this.renderLogin();
+  }
+
+  private closeSessions(): void {
+    this.sessionsOpen = false;
+    this.sessionsEl.style.display = 'none';
+    clearChildren(this.sessionsEl);
+  }
+
+  private async toggleSessions(): Promise<void> {
+    if (this.sessionsOpen) {
+      this.closeSessions();
+      return;
+    }
+    const cwd = this.cwd();
+    if (!cwd || !window.api?.claudeListSessions) {
+      this.lines.push({ role: 'note', text: 'Open a folder first.' });
+      this.renderTranscript();
+      return;
+    }
+    this.sessionsOpen = true;
+    this.sessionsEl.style.display = 'block';
+    clearChildren(this.sessionsEl);
+    const loading = el('div', {}, 'Looking up saved sessions…');
+    setStyles(loading, { fontSize: '11px', color: '#999999' });
+    this.sessionsEl.append(loading);
+    let sessions: ClaudeSessionInfo[] = [];
+    try {
+      sessions = await window.api.claudeListSessions(cwd);
+    } catch {
+      sessions = [];
+    }
+    if (!this.sessionsOpen) return;
+    this.paintSessions(cwd, sessions);
+  }
+
+  private paintSessions(cwd: string, sessions: ClaudeSessionInfo[]): void {
+    clearChildren(this.sessionsEl);
+    if (sessions.length === 0) {
+      const empty = el('div', {}, 'No saved sessions for this folder.');
+      setStyles(empty, { fontSize: '11px', color: '#999999' });
+      this.sessionsEl.append(empty);
+      return;
+    }
+    for (const session of sessions) {
+      const row = el('button', { type: 'button', 'data-claude-session': session.id }, session.summary) as HTMLButtonElement;
+      setStyles(row, {
+        display: 'block', width: '100%', textAlign: 'left', marginTop: '4px',
+        padding: '6px 8px', border: 'none', borderRadius: '8px',
+        backgroundColor: '#2d2d30', color: '#cccccc', cursor: 'pointer', fontSize: '12px',
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      });
+      row.addEventListener('click', () => {
+        void window.api?.claudeUseSession?.(cwd, session.id);
+        this.lines.push({
+          role: 'note',
+          text: `Resumed "${session.summary}". The next message continues that conversation.`,
+        });
+        this.closeSessions();
+        this.renderTranscript();
+      });
+      this.sessionsEl.append(row);
+    }
   }
 
   private paintStatus(): void {

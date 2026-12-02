@@ -9,8 +9,10 @@
  */
 
 import { spawn, type ChildProcess } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
-import { isAbsolute, resolve } from 'path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { open, readdir, stat } from 'fs/promises';
+import { homedir } from 'os';
+import { isAbsolute, join, resolve } from 'path';
 import { app } from 'electron';
 import {
   isSignedInStatus,
@@ -20,11 +22,20 @@ import {
 import { envWithClaudeBinary, resolveClaudeBinary } from '../../core/claude-install';
 import {
   CLAUDE_REVIEW_MAX_CHARS,
+  claudeProjectDirMatches,
+  claudeProjectSlug,
+  claudePromptArgs,
+  claudeResumeFailed,
+  claudeSessionId,
+  collectClaudeSessions,
   noteClaudeStreamLine,
   parseClaudeStream,
   reviewFromSnapshot,
+  sessionIdFromStream,
+  validPendingReviews,
   type ClaudeFileReview,
   type ClaudeReviewBuild,
+  type ClaudeSessionInfo,
 } from '../../core/claude-edits';
 import { getSetting } from '../settings';
 
@@ -40,6 +51,8 @@ const LOGIN_OUTPUT_LIMIT = 8000;
 class ClaudeService {
   private loginChild: ChildProcess | null = null;
   private openedLoginUrl: string | null = null;
+  /** One Claude Code conversation per folder, so later prompts remember earlier edits. */
+  private sessions = new Map<string, string>();
 
   private customPath(): string {
     return getSetting<string>('claudeBinaryPath', '') || '';
@@ -136,11 +149,17 @@ class ClaudeService {
     child?.kill();
   }
 
-  async prompt(cwd: string, prompt: string): Promise<{ ok: boolean; text: string; files: string[]; reviews: ClaudeFileReview[] }> {
-    const binary = this.binary();
-    if (!binary) {
-      return { ok: false, text: 'Claude Code is not installed.', files: [], reviews: [] };
-    }
+  private sessionKey(cwd: string): string {
+    const abs = resolve(cwd);
+    return process.platform === 'win32' ? abs.replace(/\\/g, '/').toLowerCase() : abs;
+  }
+
+  private async executePrompt(
+    binary: string,
+    cwd: string,
+    prompt: string,
+    sessionId: string | null,
+  ): Promise<{ result: { code: number | null; stdout: string; stderr: string }; builds: Map<string, ClaudeReviewBuild> }> {
     const builds = new Map<string, ClaudeReviewBuild>();
     let carry = '';
     const absorb = (chunk: string, flush: boolean) => {
@@ -160,13 +179,32 @@ class ClaudeService {
     };
     const result = await this.run(
       binary,
-      ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits'],
+      claudePromptArgs(prompt, sessionId),
       cwd,
       180_000,
       (chunk) => absorb(chunk, false),
     );
     if (carry) absorb('', true);
-    const parsed = parseClaudeStream(result.stdout);
+    return { result, builds };
+  }
+
+  async prompt(cwd: string, prompt: string): Promise<{ ok: boolean; text: string; files: string[]; reviews: ClaudeFileReview[] }> {
+    const binary = this.binary();
+    if (!binary) {
+      return { ok: false, text: 'Claude Code is not installed.', files: [], reviews: [] };
+    }
+    const key = this.sessionKey(cwd);
+    let sessionId = this.sessions.get(key) ?? null;
+    let { result, builds } = await this.executePrompt(binary, cwd, prompt, sessionId);
+    let parsed = parseClaudeStream(result.stdout);
+    const resumeOutput = `${result.stderr}\n${result.stdout}`;
+    if (sessionId && result.code !== 0 && !parsed.text && claudeResumeFailed(resumeOutput)) {
+      this.sessions.delete(key);
+      ({ result, builds } = await this.executePrompt(binary, cwd, prompt, null));
+      parsed = parseClaudeStream(result.stdout);
+    }
+    const nextSession = sessionIdFromStream(result.stdout);
+    if (nextSession) this.sessions.set(key, nextSession);
     const text = parsed.text || result.stderr.trim();
     const files = new Set(parsed.files.map((file) => (isAbsolute(file) ? file : resolve(cwd, file))));
     const reviews: ClaudeFileReview[] = [];
@@ -182,6 +220,57 @@ class ClaudeService {
       return { ok: false, text: text || 'Claude did not answer.', files: [...files], reviews };
     }
     return { ok: result.code === 0, text: text || 'No reply.', files: [...files], reviews };
+  }
+
+  /** Sessions Claude Code already wrote for this folder, newest first. */
+  async listSessions(cwd: string): Promise<ClaudeSessionInfo[]> {
+    try {
+      const slug = claudeProjectSlug(resolve(cwd));
+      const root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+      const dirs = await readdir(root, { withFileTypes: true });
+      const matched = dirs.filter((entry) =>
+        entry.isDirectory() && claudeProjectDirMatches(entry.name, slug, process.platform === 'win32'),
+      );
+      const files: { name: string; mtimeMs: number; jsonl: string }[] = [];
+      for (const dir of matched) {
+        const folder = join(root, dir.name);
+        const names = await readdir(folder);
+        for (const name of names) {
+          if (!name.toLowerCase().endsWith('.jsonl')) continue;
+          const full = join(folder, name);
+          const info = await stat(full);
+          files.push({ name, mtimeMs: info.mtimeMs, jsonl: await readSessionHead(full, info.size) });
+        }
+      }
+      return collectClaudeSessions(files);
+    } catch {
+      return [];
+    }
+  }
+
+  /** The next prompt in this folder continues the chosen session. */
+  useSession(cwd: string, sessionId: string): boolean {
+    const id = claudeSessionId(sessionId);
+    if (!id || !cwd.trim()) return false;
+    this.sessions.set(this.sessionKey(cwd), id);
+    return true;
+  }
+
+  loadPendingReviews(): ClaudeFileReview[] {
+    try {
+      const file = pendingReviewFile();
+      if (!existsSync(file)) return [];
+      return validPendingReviews(JSON.parse(readFileSync(file, 'utf8')));
+    } catch {
+      return [];
+    }
+  }
+
+  savePendingReviews(value: unknown): void {
+    const reviews = validPendingReviews(value);
+    const dir = join(homedir(), '.novi');
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(pendingReviewFile(), `${JSON.stringify(reviews)}\n`, 'utf8');
   }
 
   private run(
@@ -223,6 +312,22 @@ class ClaudeService {
       });
       child.on('close', (code) => finish(code));
     });
+  }
+}
+
+function pendingReviewFile(): string {
+  return join(homedir(), '.novi', 'claude-pending.json');
+}
+
+async function readSessionHead(filePath: string, size: number): Promise<string> {
+  const length = Math.min(size, 262144);
+  const handle = await open(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(length);
+    await handle.read(buf, 0, length, 0);
+    return buf.toString('utf8');
+  } finally {
+    await handle.close();
   }
 }
 

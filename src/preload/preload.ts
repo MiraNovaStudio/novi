@@ -161,6 +161,11 @@ contextBridge.exposeInMainWorld('api', {
   claudeLoginSubmit: (text: string) => ipcRenderer.invoke('claude-login-submit', text),
   claudeLoginCancel: () => ipcRenderer.invoke('claude-login-cancel'),
   claudePrompt: (cwd: string, prompt: string) => ipcRenderer.invoke('claude-prompt', cwd, prompt),
+  claudeListSessions: (cwd: string) => ipcRenderer.invoke('claude-list-sessions', cwd),
+  claudeUseSession: (cwd: string, sessionId: string) => ipcRenderer.invoke('claude-use-session', cwd, sessionId),
+  claudePendingLoad: () => ipcRenderer.invoke('claude-pending-load'),
+  claudePendingSave: (reviews: { path: string; before: string; after: string; existed: boolean }[]) =>
+    ipcRenderer.invoke('claude-pending-save', reviews),
   onClaudeLoginOutput: (callback: (text: string) => void) => {
     ipcRenderer.removeAllListeners('claude-login-output');
     ipcRenderer.on('claude-login-output', (_event, text: string) => callback(text));

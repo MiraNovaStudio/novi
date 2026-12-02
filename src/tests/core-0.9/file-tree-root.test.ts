@@ -2,7 +2,7 @@
  * © 2025-2026 MiraNova Studio. All rights reserved.
  */
 
-import { resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from '../../renderer/components/file-tree-root';
+import { adoptFileTreeRoot, resolveFileTreeDisplayRoot, resolveHomeFileTreeRoot } from '../../renderer/components/file-tree-root';
 
 describe('resolveFileTreeDisplayRoot', () => {
   it('uses the home folder for the welcome screen and when no tab is active', () => {
@@ -59,6 +59,36 @@ describe('resolveFileTreeDisplayRoot', () => {
       activeType: 'terminal',
       terminalRoot: '/tmp/work',
     })).toEqual({ root: '/tmp/work', isHomeTree: false });
+  });
+
+  it('keeps the project tree when a file inside it is selected', () => {
+    expect(adoptFileTreeRoot({
+      homeRoot: 'C:\\Users\\aeonath',
+      boundRoot: null,
+      visibleRoot: 'C:\\Users\\aeonath\\work\\miranova-blog',
+      filePath: 'C:\\Users\\aeonath\\work\\miranova-blog\\README.md',
+      ignoreCase: true,
+    })).toBe('C:\\Users\\aeonath\\work\\miranova-blog');
+  });
+
+  it('does not replace a project tree the file tab already has', () => {
+    expect(adoptFileTreeRoot({
+      homeRoot: '/home/me',
+      boundRoot: '/work/other',
+      visibleRoot: '/work/blog',
+      filePath: '/work/blog/README.md',
+      ignoreCase: false,
+    })).toBeNull();
+  });
+
+  it('leaves the home tree alone when the file is not in the folder on screen', () => {
+    expect(adoptFileTreeRoot({
+      homeRoot: '/home/me',
+      boundRoot: null,
+      visibleRoot: '/work/blog',
+      filePath: '/tmp/notes.txt',
+      ignoreCase: false,
+    })).toBeNull();
   });
 
   it('uses only the home tree when Terminal follows tree is off, including terminals', () => {

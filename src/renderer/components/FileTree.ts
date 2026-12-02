@@ -450,7 +450,7 @@ export class FileTree extends Component {
 
   // --- Render ---
 
-  /** Remember files Claude edited. Git-colored rows keep their git mark instead. */
+  /** Remember files Claude edited until Keep or Discard clears them. */
   noteClaudeChanges(paths: string[]): void {
     const seen = new Set(this.claudeChanged);
     for (const path of paths) {
@@ -470,7 +470,6 @@ export class FileTree extends Component {
 
   private render(): void {
     this.buildGitStatusMaps();
-    this.dropClaudeMarksGitAlreadyShows();
     this.renderHeader();
     this.renderContent();
     this.renderFooter();
@@ -515,17 +514,6 @@ export class FileTree extends Component {
         bump(this.gitDirStatus, prefix, file.status);
       }
     }
-  }
-
-  private dropClaudeMarksGitAlreadyShows(): void {
-    if (!this.rootPath || this.gitFileStatus.size === 0) return;
-    const root = this.rootPath.replace(/\\/g, '/').replace(/\/+$/, '');
-    this.claudeChanged = this.claudeChanged.filter((changed) => {
-      const full = changed.replace(/\\/g, '/');
-      if (!full.startsWith(`${root}/`)) return true;
-      const rel = full.slice(root.length + 1);
-      return !this.gitFileStatus.has(rel) && !this.gitFileStatus.has(rel.toLowerCase());
-    });
   }
 
   /** Node's path relative to the tree root, using forward slashes to match git's paths. Null if outside the root. */
@@ -716,10 +704,10 @@ export class FileTree extends Component {
     if (gitColor) name.style.color = gitColor;
     row.appendChild(name);
     const ignoreCase = /win/i.test(navigator.platform || '');
-    if (claudeTreeMark(node.path, node.isDirectory, this.claudeChanged, !!gitColor, ignoreCase)) {
+    if (claudeTreeMark(node.path, node.isDirectory, this.claudeChanged, ignoreCase)) {
       const mark = el('span', { title: 'Changed by Claude' }, '\u25cf');
       mark.setAttribute('data-claude-change', 'true');
-      setStyles(mark, { marginLeft: '6px', color: '#c586c0', fontSize: '10px', flexShrink: '0' });
+      setStyles(mark, { marginLeft: '6px', color: '#e07b39', fontSize: '10px', flexShrink: '0' });
       row.appendChild(mark);
     }
 

@@ -51,6 +51,7 @@ describe('WorkspaceManager', () => {
       const savedData = (writeFile as jest.Mock).mock.calls[0][1];
       expect(savedData).toContain('workspaceRoot=/test/workspace');
       expect(savedData).toContain('openFiles=/test/file1.ts');
+      expect(savedData).toContain('showAiPanel=false');
       expect(savedData).toContain('lastSaved=');
     });
 
@@ -123,6 +124,75 @@ openTerminals=`;
       expect(result?.workspaceRoot).toBe('/test/workspace');
       expect(result?.openFiles).toHaveLength(1);
       expect(result?.layout.showGitPanel).toBe(true);
+      expect(result?.layout.showAiPanel).toBe(false);
+    });
+
+    it('remembers that the AI panel was open', async () => {
+      const mockConfig = `workspaceRoot=/test/workspace
+activeTabId=
+activeTabType=
+showGitPanel=false
+showAiPanel=true
+lastSaved=2025-11-04T12:00:00.000Z
+openFiles=
+openFilesDirty=
+openTerminals=`;
+
+      (existsSync as jest.Mock).mockReturnValue(true);
+      (readFile as jest.Mock).mockResolvedValue(mockConfig);
+
+      const result = await workspaceManager.loadWorkspace();
+
+      expect(result?.layout.showAiPanel).toBe(true);
+    });
+
+    it('restores each editor file tree and the shell directory', async () => {
+      const mockConfig = `workspaceRoot=C:\\Users\\Aeonath
+activeTabId=tab-1
+activeTabType=file
+showGitPanel=false
+showAiPanel=false
+lastSaved=2025-11-04T12:00:00.000Z
+openFiles=C:\\work\\novi\\README.md|C:\\work\\other\\notes.txt
+openFilesDirty=0|0
+openFileTrees=C:\\work\\novi|
+openTerminals=terminal-1
+openTerminalCwds=C:\\work\\novi
+homeTerminalCwd=`;
+
+      (existsSync as jest.Mock).mockReturnValue(true);
+      (readFile as jest.Mock).mockResolvedValue(mockConfig);
+
+      const result = await workspaceManager.loadWorkspace();
+
+      expect(result?.openFiles[0].treeRoot).toBe('C:\\work\\novi');
+      expect(result?.openFiles[1].treeRoot).toBeUndefined();
+      expect(result?.openTerminals[0].cwd).toBe('C:\\work\\novi');
+    });
+
+    it('writes the editor file tree and the shell directory', async () => {
+      const mockState: WorkspaceState = {
+        workspaceRoot: 'C:\\Users\\Aeonath',
+        openFiles: [
+          { filePath: 'C:\\work\\novi\\README.md', treeRoot: 'C:\\work\\novi' },
+        ],
+        openTerminals: [
+          { id: 'terminal-1', name: 'bash', cwd: 'C:\\work\\novi' },
+        ],
+        activeTabId: 'tab-1',
+        activeTabType: 'file',
+        layout: { showGitPanel: false },
+        lastSaved: '2025-11-04T12:00:00.000Z',
+      };
+
+      (existsSync as jest.Mock).mockReturnValue(true);
+      (writeFile as jest.Mock).mockResolvedValue(undefined);
+
+      await workspaceManager.saveWorkspace(mockState);
+
+      const savedData = (writeFile as jest.Mock).mock.calls[0][1];
+      expect(savedData).toContain('openFileTrees=C:\\work\\novi');
+      expect(savedData).toContain('openTerminalCwds=C:\\work\\novi');
     });
 
     it('should return null if workspace file does not exist', async () => {

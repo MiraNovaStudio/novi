@@ -4,6 +4,7 @@
 
 import {
   shouldCreateStartupTerminal,
+  shouldRestoreAiPanel,
   shouldShowHomeOnRestore,
 } from '../../renderer/components/workspace-restore';
 
@@ -49,5 +50,14 @@ describe('shouldShowHomeOnRestore', () => {
 
   it('is false when there is no workspace to restore', () => {
     expect(shouldShowHomeOnRestore(null)).toBe(false);
+  });
+});
+
+describe('shouldRestoreAiPanel', () => {
+  it('reopens the panel only when the session left it open and Claude is enabled', () => {
+    expect(shouldRestoreAiPanel(true, true)).toBe(true);
+    expect(shouldRestoreAiPanel(true, false)).toBe(false);
+    expect(shouldRestoreAiPanel(false, true)).toBe(false);
+    expect(shouldRestoreAiPanel(undefined, true)).toBe(false);
   });
 });

@@ -30,7 +30,13 @@
  * is already visible (window resize, sidebar drag, etc).
  */
 
-import { Terminal } from '../../renderer/components/Terminal';
+import { Terminal, terminalBoxReady } from '../../renderer/components/Terminal';
+
+function giveBox(terminal: Terminal, width = 800, height = 600): void {
+  (terminal as unknown as { container: HTMLElement }).container.getBoundingClientRect = () => ({
+    width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON() { return {}; },
+  });
+}
 
 function makeFakeXterm() {
   return {
@@ -144,6 +150,7 @@ describe('Terminal activation does not re-fit or resize', () => {
     (terminal as any).ptyCreated = true;
     (terminal as any).isReady = true;
     (terminal as any)._isActive = true;
+    giveBox(terminal);
 
     (terminal as any).fontSizeProp = 16;
 
@@ -200,6 +207,7 @@ describe('Terminal activation does not re-fit or resize', () => {
     (terminal as any).ptyCreated = true;
     (terminal as any).isReady = true;
     (terminal as any)._isActive = true;
+    giveBox(terminal);
 
     (terminal as any).fontFamilyProp = 'Consolas';
 
@@ -263,6 +271,7 @@ describe('Terminal activation does not re-fit or resize', () => {
     (terminal as any).ptyCreated = true;
     (terminal as any).isReady = true;
     (terminal as any)._isActive = false;
+    giveBox(terminal);
 
     (terminal as any).fontSizeProp = 20; // deferred, no fit while hidden
     expect(fakeFitAddon.fit).not.toHaveBeenCalled();
@@ -339,6 +348,49 @@ describe('Terminal activation does not re-fit or resize', () => {
     (terminal as any).ptyCreated = true;
     (terminal as any)._isActive = true; // tab is visible on screen
     (terminal as any).suppressNextResize = false;
+    giveBox(terminal);
+
+    (terminal as any).handleContainerResize();
+
+    expect(fakeFitAddon.fit).toHaveBeenCalledTimes(1);
+    expect(onResize).toHaveBeenCalledWith(100, 30);
+  });
+
+  it('does not fit a sliver of a container, so a restore frame cannot lock the prompt to a handful of columns', () => {
+    const onResize = jest.fn();
+    const terminal = new Terminal({ terminalId: 'test-term-sliver', onResize });
+    const fakeFitAddon = { fit: jest.fn() };
+    (terminal as any).terminal = makeFakeXterm();
+    (terminal as any).fitAddon = fakeFitAddon;
+    (terminal as any).ptyCreated = true;
+    (terminal as any)._isActive = true;
+    (terminal as any).suppressNextResize = true;
+    giveBox(terminal, 90, 400);
+
+    (terminal as any).handleContainerResize();
+
+    expect(fakeFitAddon.fit).not.toHaveBeenCalled();
+    expect(onResize).not.toHaveBeenCalled();
+    expect((terminal as any).suppressNextResize).toBe(true);
+    expect(terminalBoxReady(90, 400, 14)).toBe(false);
+    expect(terminalBoxReady(800, 600, 14)).toBe(true);
+  });
+
+  it('corrects a terminal still stuck at a handful of columns even when activation asked to skip the next resize', () => {
+    const onResize = jest.fn();
+    const terminal = new Terminal({ terminalId: 'test-term-chopped', onResize });
+    const fakeXterm = makeFakeXterm();
+    fakeXterm.cols = 11;
+    fakeXterm.rows = 40;
+    const fakeFitAddon = {
+      fit: jest.fn(() => { fakeXterm.cols = 100; fakeXterm.rows = 30; }),
+    };
+    (terminal as any).terminal = fakeXterm;
+    (terminal as any).fitAddon = fakeFitAddon;
+    (terminal as any).ptyCreated = true;
+    (terminal as any)._isActive = true;
+    (terminal as any).suppressNextResize = true;
+    giveBox(terminal);
 
     (terminal as any).handleContainerResize();
 
